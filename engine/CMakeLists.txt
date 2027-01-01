@@ -14,6 +14,16 @@ if(EXISTS "${SW_ROOT}/.git")
   find_package(Git REQUIRED)
   execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SW_ROOT}" rev-parse HEAD
     OUTPUT_VARIABLE SW_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  # Reconfigure when the checkout changes, including a switch of detached HEAD.
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SW_ROOT}" rev-parse --absolute-git-dir
+    OUTPUT_VARIABLE git_dir OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${git_dir}/HEAD")
+  file(STRINGS "${git_dir}/HEAD" head LIMIT_COUNT 1)
+  if(head MATCHES "^ref: (.+)$")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SW_ROOT}" rev-parse --path-format=absolute --git-path "${CMAKE_MATCH_1}"
+      OUTPUT_VARIABLE branch_ref OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${branch_ref}")
+  endif()
 endif()
 set(SW_POLICY_TARGET sw_compile)
 include(cmake/Options.cmake)

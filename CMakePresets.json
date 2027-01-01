@@ -1,0 +1,64 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "foundation",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "physics",
+      "inherits": "foundation",
+      "cacheVariables": {
+        "SW_BUILD_PHYSICS": true
+      }
+    },
+    {
+      "name": "graphics",
+      "inherits": "foundation",
+      "cacheVariables": {
+        "SW_BUILD_GRAPHICS": true
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "foundation",
+      "configurePreset": "foundation"
+    },
+    {
+      "name": "physics",
+      "configurePreset": "physics"
+    },
+    {
+      "name": "graphics",
+      "configurePreset": "graphics"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "foundation",
+      "configurePreset": "foundation",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "physics",
+      "configurePreset": "physics",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "graphics",
+      "configurePreset": "graphics",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
