@@ -10,6 +10,10 @@
 #include <vector>
 
 namespace omg {
+namespace animation {
+// Animation-only GLB import. Mesh and skin are optional. Link StrataWeave::GLTF.
+Library loadLibrary(const std::filesystem::path& path);
+}
 // A missing indices array means dense deltas in vertex order.
 struct GltfDelta {
     std::vector<glm::vec3> values;

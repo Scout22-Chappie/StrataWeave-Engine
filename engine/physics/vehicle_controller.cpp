@@ -1,4 +1,4 @@
-#include "engine/physics/vehicle_tire.hpp"
+#include "engine/physics/vehicle_occupant.hpp"
 #include "engine/physics/vehicle_righting.hpp"
 #include "engine/physics/character_obstacles.hpp"
 #include <algorithm>
@@ -11,14 +11,7 @@ using detail::Vehicle;
 template <class V> bool finite(V v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
-VehicleInput controls(VehicleInput i) {
-    if (!std::isfinite(i.steer) || !std::isfinite(i.throttle) || !std::isfinite(i.brake))
-        throw std::invalid_argument("non-finite vehicle input");
-    i.steer = std::clamp(i.steer, -1.f, 1.f);
-    i.throttle = std::clamp(i.throttle, 0.f, 1.f);
-    i.brake = std::clamp(i.brake, 0.f, 1.f);
-    return i;
-}
+using detail::controls;
 } // namespace
 VehicleCommandBuffer::VehicleCommandBuffer(std::size_t capacity) {
     commands_.reserve(capacity);
@@ -181,32 +174,8 @@ VehicleHandle VehicleSystem::materialize(const Spawn &s, const RollingState &sta
 VehicleHandle VehicleSystem::spawn(const Spawn &spawn) {
     auto &x = *impl_;
     const auto &s = spawn.spec;
-    validate(s);
-    auto body = x.world.create(
-        {spawn.id,
-         {{rigid::Box{s.half}, {}, {1, 0, 0, 0}, s.mass / (8 * s.half.x * s.half.y * s.half.z)}},
-         spawn.pose,
-         spawn.velocity,
-         spawn.spin,
-         rigid::Motion::dynamic,
-         {},
-         {.55f, .34f, .23f},
-         true,
-         false},
-        s.com);
-    Vehicle v{s, body, x.world.inverseInertia(body)};
-    v.updateReach();
-    auto &snap = v.current;
-    snap.pose = spawn.pose;
-    snap.velocity = spawn.velocity;
-    snap.spin = spawn.spin;
-    snap.count = s.count;
-    snap.driveType = s.drive.type;
-    snap.rpm = s.drive.idle;
-    const float speed = (glm::conjugate(spawn.pose.rotation) * spawn.velocity).x;
-    for (unsigned i = 0; i < s.count; ++i)
-        snap.wheels[i].omega = speed / s.wheels[i].radius;
-    v.previous = snap;
+    Vehicle v{x.world, spawn};
+    const auto body = v.body;
     try {
         if (s.cabin) {
             v.cabin = std::make_unique<detail::Cabin>(*s.cabin);
@@ -499,12 +468,7 @@ StepStatus VehicleSystem::advance(const rigid::Gravity &gravity, const rigid::St
     auto &x = *impl_;
     const auto schedule = x.world.schedule();
     const float dt = float(schedule.fixedDelta);
-    if (schedule.substeps != 1 || schedule.fixedDelta > 1. / 60. + 1.e-9)
-        throw std::invalid_argument("vehicle step requires one tick <= 1/60s");
-    auto fraction = [](float a) { return a >= 0 && a <= 1; };
-    if (!finite(weather.wind) || !fraction(weather.glaze) || !fraction(weather.wetness) ||
-        !fraction(weather.snow))
-        throw std::invalid_argument("invalid road weather");
+    detail::validateStep(schedule, weather);
     if (x.limit() > x.events.capacity() || !x.world.impactCapacity())
         throw std::logic_error("changed impact budget while vehicle system is attached");
     x.events.clear();
@@ -537,13 +501,7 @@ StepStatus VehicleSystem::advance(const rigid::Gravity &gravity, const rigid::St
         }
         if (v.trial.rightingActive)
             v.input = {};
-        v.trial.controls = v.input;
-        v.trial.driveType = v.spec.drive.type;
-        v.trial.powerKW = 0;
-        v.trial.signalSeconds =
-            v.input.indicator != TurnSignal::off && v.current.controls.indicator == v.input.indicator
-                ? std::fmod(v.current.signalSeconds + schedule.fixedDelta, .8)
-                : 0.;
+        v.prepare(schedule.fixedDelta);
         auto motion = detail::solve(v, *body, view, g, weather, external, schedule.fixedDelta, water,
                                     x.world.revision());
         if (motion)
@@ -562,11 +520,7 @@ StepStatus VehicleSystem::advance(const rigid::Gravity &gravity, const rigid::St
     }
     x.vehicles.each([&](VehicleHandle h, Vehicle &v) {
         const auto &state = *x.world.state(v.body);
-        v.previous = v.current;
-        v.current = v.trial;
-        v.current.pose = state.current;
-        v.current.velocity = state.velocity;
-        v.current.spin = state.spin;
+        v.publish(state);
         if (v.cabin) {
             v.current.acceleration = glm::dvec3(state.velocity - v.previous.velocity) / schedule.fixedDelta;
             v.current.angularAcceleration = glm::dvec3(state.spin - v.previous.spin) / schedule.fixedDelta;
@@ -578,11 +532,7 @@ StepStatus VehicleSystem::advance(const rigid::Gravity &gravity, const rigid::St
             x.events.emplace_back(RolloverEvent{h, v.current.overturned});
         x.collisions(h, v);
         v.rightingRequested = false;
-        v.pending = {};
-        v.pushes = {};
         v.pushUsed = 0;
-        v.restartRequested = false;
-        v.shiftDelay = v.nextDelay;
     });
     return status;
 }

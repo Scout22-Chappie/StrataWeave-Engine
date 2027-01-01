@@ -64,7 +64,7 @@ double tireVolume(const WheelSpec &w) {
 }
 } // namespace
 
-void ignition(Vehicle &v, double dt) {
+void ignition(Dynamics &v, double dt) {
     auto &out = v.trial;
     const auto &spec = v.spec.buoyancy;
     const bool submerged = out.intakeDepth > spec.floodDepth;
@@ -83,7 +83,7 @@ void ignition(Vehicle &v, double dt) {
     }
 }
 
-Coverage fluid(Vehicle &v, const rigid::State &body, const WaterQuery &water, std::uint64_t tick, V gravity,
+Coverage fluid(Dynamics &v, const rigid::State &body, const WaterQuery &water, std::uint64_t tick, V gravity,
                Wrench &external, double dt, DriveSplit &drive) {
     auto &out = v.trial;
     const auto &s = v.spec;

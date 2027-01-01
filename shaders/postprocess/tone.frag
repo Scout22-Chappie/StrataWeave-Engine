@@ -1,7 +1,9 @@
 #version 450
 #include "common/scene.glsl"
+#ifndef SW_CORE_ONLY
 #define OMG_SKY_PASS
 #include "lighting/atmosphere.glsl"
+#endif
 #include "common/film.glsl"
 
 layout(set = 0, binding = 4) uniform sampler2D hdrImage;
@@ -29,6 +31,7 @@ void main() {
         hdr*=surfaceVisibility(lens,p,size-1,z);
     }
 #endif
+#ifndef SW_CORE_ONLY
     // Standalone metro supplies a local fog column without a planet.
     if (planetary() || (scene.fog.w > 0. && pixel.a < .5)) {
         vec2 ndc = 2. * gl_FragCoord.xy / vec2(textureSize(hdrImage,0)) - 1.;
@@ -53,5 +56,6 @@ void main() {
                  * (.18*pow(alignment,32.)+3.*smoothstep(.99995,.99999,alignment));
         }
     }
+#endif
     outColor = vec4(compositeUi(film(hdr), textureSize(hdrImage, 0)), 1.);
 }

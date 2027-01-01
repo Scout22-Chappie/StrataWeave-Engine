@@ -74,6 +74,16 @@ bool stableOrder(const Candidate &a, const Candidate &b) {
 }
 } // namespace
 
+Result World::step(const Gravity &gravity, const StaticView &view) {
+    return step(gravity, view, {});
+}
+
+Result World::step(const Gravity &gravity, const StaticView &view, std::span<const TrialMotion> motions) {
+    const Stream stream{view, view.scene(), view.epoch(), &StaticView::coverage, &StaticView::unchanged,
+                        &StaticView::visit, &Impl::appendStatic};
+    return advance(gravity, nullptr, &stream, motions);
+}
+
 Status World::Impl::appendStatic(const StaticView &view, std::span<const Contact> old, Array<Contact> &out,
                                  Solver &solver, Result &result, Budget &used, std::size_t &blocks,
                                  float ratio, unsigned substep) {
@@ -134,7 +144,7 @@ Status World::Impl::appendStatic(const StaticView &view, std::span<const Contact
                 if (std::any_of(points, points + j, [&](auto &p) { return p.owner == points[j].owner; }))
                     continue;
                 if (used.events < pages.events.size())
-                    pages.events[used.events] = {s.id, points[j].owner, substep};
+                    pages.events[used.events] = {s.id, points[j].owner, substep, true};
                 ++used.events;
             }
             continue;

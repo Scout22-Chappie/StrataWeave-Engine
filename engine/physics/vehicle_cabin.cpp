@@ -33,56 +33,6 @@ rigid::Grid cell(const CabinSpec &s) {
 }
 } // namespace
 
-CabinSpec makeCabin(const VehicleSpec &vehicle) {
-    CabinSpec s{};
-    const float x = vehicle.half.x, y = vehicle.half.y;
-    // The aft landing is one step below the deck. Its transfer band lies
-    // outside the rigid hull even for a capsule standing on its inner edge.
-    const float deck = .15f - vehicle.half.z - vehicle.com.z + (vehicle.marine ? .50f : 0.f);
-    const float step = deck - .16f, wall = vehicle.marine ? 1.18f : 2.30f;
-    s.bounds = {{-.60f, 0, deck + 1.30f}, {x + .60f, y, 1.65f}};
-    s.entrance = {{-x - .60f, 0, step + .001f}, {.27f, .34f, .04f}};
-    auto add = [&](V center, V half) { s.solids[s.count++] = {center, half}; };
-    add({0, 0, deck - .055f}, {x, y, .055f});
-    add({-x - .60f, 0, step - .055f}, {.60f, .74f, .055f});
-    add({x - .05f, 0, deck + wall * .5f}, {.05f, y, wall * .5f});
-    for (float side : {-1.f, 1.f}) {
-        add({0, side * (y - .05f), deck + wall * .5f}, {x, .05f, wall * .5f});
-        add({-x + .05f, side * (y + .66f) * .5f, deck + wall * .5f}, {.05f, (y - .66f) * .5f, wall * .5f});
-        add({-x - .60f, side * .70f, step + .56f}, {.60f, .04f, .56f});
-    }
-    if (!vehicle.marine)
-        add({0, 0, deck + wall + .04f}, {x, y, .04f});
-    return s;
-}
-
-void validateCabin(const CabinSpec &s) {
-    const auto valid = [](CabinBox b) {
-        return std::isfinite(glm::length(b.center)) && std::isfinite(glm::length(b.half)) &&
-               glm::all(glm::greaterThan(b.half, V(0)));
-    };
-    if (!valid(s.bounds) || !valid(s.entrance) || !s.count || s.count > s.solids.size())
-        throw std::invalid_argument("invalid cabin bounds or solid count");
-    const auto within = [&](CabinBox b) {
-        return glm::all(
-            glm::lessThanEqual(glm::abs(b.center - s.bounds.center) + b.half, s.bounds.half + 1.e-5f));
-    };
-    if (!within(s.entrance))
-        throw std::invalid_argument("entrance outside cabin");
-    bool floor = false;
-    for (unsigned i = 0; i < s.count; ++i) {
-        const auto &b = s.solids[i];
-        if (!valid(b) || !within(b))
-            throw std::invalid_argument("invalid cabin collision solid");
-        const V delta = glm::abs(s.entrance.center - b.center);
-        if (delta.x + s.entrance.half.x <= b.half.x && delta.y + s.entrance.half.y <= b.half.y &&
-            std::abs(s.entrance.center.z - (b.center.z + b.half.z)) <= s.entrance.half.z)
-            floor = true;
-    }
-    if (!floor)
-        throw std::invalid_argument("unsupported cabin entrance");
-}
-
 Cabin::Cabin(const CabinSpec &s) : spec_(s), geometry_(cell(s), 1) {
     std::vector<rigid::WorldTriangle> mesh;
     mesh.reserve(s.count * 12);

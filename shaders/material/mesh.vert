@@ -2,7 +2,9 @@
 #include "common/scene.glsl"
 #include "common/draw.glsl"
 #include "common/skinning.glsl"
+#ifndef SW_CORE_ONLY
 #include "material/wind.glsl"
+#endif
 
 layout(location = 0) in vec3 position;
 layout(location = 6) in vec4 instance0;
@@ -48,7 +50,9 @@ void main() {
         model[3].w = 1.;
     }
     vec4 relative = model * vec4(local, 1);
-    relative.xyz += plantMotion(model,local,legacyMetalRough);
+#ifndef SW_CORE_ONLY
+    if (!pbrMaterial()) relative.xyz += plantMotion(model,local,legacyMetalRough);
+#endif
     mat3 basis = mat3(model);
     world = relative.xyz;
 #ifdef OMG_SKIN
@@ -67,7 +71,8 @@ void main() {
     surfaceData = legacyMetalRough;
     texCoord = uv;
     substrate = ecology = vec4(0.);
-    if (legacyMetalRough.y >= .996 && legacyMetalRough.y < 1.5 && legacyMetalRough.x >= 0. &&
+#ifndef SW_CORE_ONLY
+    if (!pbrMaterial() && legacyMetalRough.y >= .996 && legacyMetalRough.y < 1.5 && legacyMetalRough.x >= 0. &&
         uv.x<0.) {
         uvec2 bits = uvec2(-1.-uv.x,uv.y);
         texCoord = vec2(bits & 31u) / 16.;
@@ -84,7 +89,7 @@ void main() {
     }
     // Project the transformed parcel, not each scaled window box. Repeated
     // panels share the same mortar courses and a matching tangent frame.
-    if (legacyMetalRough.x==-2. && legacyMetalRough.y>=33. && legacyMetalRough.y<=44.) {
+    if (!pbrMaterial() && legacyMetalRough.x==-2. && legacyMetalRough.y>=33. && legacyMetalRough.y<=44.) {
         vec3 localUp=normalize(drawData.model[2].xyz);
         vec3 direction=normalize(n);
         vec3 u=abs(dot(direction,localUp))>.999 ? normalize(drawData.model[0].xyz)
@@ -96,11 +101,12 @@ void main() {
     }
     // Only legacy tiles use the interior projection marker. Authored
     // maps and cutouts use the same mesh UVs as the shadow pass.
-    else if (gl_InstanceIndex != 0 && uv.x >= 10000. && drawData.factors.z >= 0.) {
+    else if (!pbrMaterial() && gl_InstanceIndex != 0 && uv.x >= 10000. && drawData.factors.z >= 0.) {
         vec3 U = normalize(t.xyz);
         vec3 V = cross(normalize(n), U) * t.w;
         texCoord = vec2(dot(world, U), dot(world, V));
     }
+#endif
     lightSpace = scene.lightVP * relative;
     gl_Position = scene.viewProjection * relative;
     vec3 previous = world;
@@ -111,8 +117,10 @@ void main() {
     }
     previousClip = scene.previousVP * vec4(previous,1.);
     // Physical display panels remain in their own unjittered chart.
-    if (legacyMetalRough.y == 55. || legacyMetalRough.y == 56.)
+#ifndef SW_CORE_ONLY
+    if (!pbrMaterial() && (legacyMetalRough.y == 55. || legacyMetalRough.y == 56.))
         gl_Position.xy -= scene.reprojection.xy * gl_Position.w;
+#endif
     // Infinite far plane with reversed D32 for planetary camera ranges.
     if (scene.settings.w > 0.) gl_Position.z = scene.settings.w;
 }

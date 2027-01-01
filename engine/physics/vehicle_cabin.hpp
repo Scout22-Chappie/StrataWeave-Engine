@@ -2,9 +2,6 @@
 #include "engine/physics/vehicle_controller.hpp"
 
 namespace omg::physics::vehicle::detail {
-CabinSpec makeCabin(const VehicleSpec &);
-void validateCabin(const CabinSpec &);
-
 // Fixed geometry and borrowed riders live in COM coordinates. A rider remains
 // owned by the caller, whose address must remain stable until leave().
 class Cabin {

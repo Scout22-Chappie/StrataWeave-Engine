@@ -236,6 +236,7 @@ class RenderGraph {
     std::span<const PassId> executionOrder() const { return order_; }
     std::span<const GraphTransition> transitions(PassId pass) const { return transitions_.at(pass); }
     ResourceLifetime lifetime(RenderResource r) const { return lifetimes_.at(r); }
+    bool uses(RenderResource resource) const { return lifetimes_.contains(resource); }
     bool reads(PassId pass, RenderResource resource) const {
         return std::ranges::any_of(live_, [&](const auto &p) {
             return p.id == pass && (p.reads & resource);

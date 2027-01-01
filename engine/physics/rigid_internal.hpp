@@ -113,11 +113,6 @@ struct Island {
 struct ProxyBounds {
     V lo, hi, margin;
 };
-struct StepView {
-    const CoverageQuery *custom;
-    const StaticView *chunks;
-    Coverage operator()(const Sweep &s) const { return chunks ? chunks->coverage(s) : (*custom)(s); }
-};
 inline Facet localFacet(const WorldTriangle &tri, D origin, const glm::dmat3 &local) {
     return {V(local * (tri.a - origin)), V(local * (tri.b - origin)), V(local * (tri.c - origin))};
 }
@@ -133,12 +128,20 @@ struct World::Impl {
     using Pages = runtime::Pages;
     using Softness = solver::Softness;
     using Solver = solver::Solver;
-    using StepView = runtime::StepView;
+    struct StepView {
+        const CoverageQuery *custom;
+        const Stream *chunks;
+        Coverage operator()(const Sweep &) const;
+    };
     template <class T> using Array = std::pmr::vector<T>;
     std::pmr::memory_resource &resource;
     ResourceStore<BodyId, RigidTag> handles;
     Array<Properties> properties;
     Array<State> states;
+    Array<Joint> joints;
+    const std::uint64_t identity = ::omg::detail::claimOwner<Checkpoint>();
+    std::uint64_t topology{};
+    void solveJoints();
     Array<V> base, dx, velocity, spin;
     Array<glm::quat> rotations, initial;
     Array<M> axes, inverse;
@@ -192,7 +195,7 @@ struct World::Impl {
     bool completePatches{};
 
     Impl(std::size_t n, Budget b, std::pmr::memory_resource &r)
-        : resource(r), properties(n, &r), states(&r), base(n, &r), dx(n, &r), velocity(n + 1, &r),
+        : resource(r), properties(n, &r), states(&r), joints(&r), base(n, &r), dx(n, &r), velocity(n + 1, &r),
           spin(n + 1, &r), rotations(n, &r), initial(n, &r), axes(n, &r), inverse(n, &r), selected(n, &r),
           islands(n, &r), boundsPage(n, &r), active(&r), small(&r), history(b.points, &r),
           events(b.events, &r), hits(n, &r), tree(n, r), committed(n, r), pages(b, n, r) {
@@ -219,8 +222,26 @@ struct World::Impl {
     void commit(Array<Contact> &last, Budget used);
     std::optional<runtime::ImpactPages> reports;
     V relativeVelocity(const solver::Block &, const solver::Row &) const;
-    void recordImpact(const solver::Block &, const solver::Row &, BodyId other, V relative);
+    unsigned substepIndex{};
+    void recordImpact(const solver::Block &, const solver::Row &, BodyId other, V relative, bool continuous);
     void solveTracked(Solver &, std::size_t, Array<Contact> &, Result &);
 };
+
+// Only the streaming overloads bind these operations. PhysicsCore never
+// references a symbol from the optional streaming archive.
+struct World::Stream {
+    const StaticView &view;
+    std::uint64_t scene, epoch;
+    decltype(&StaticView::coverage) covered;
+    decltype(&StaticView::unchanged) unchanged;
+    decltype(&StaticView::visit) visit;
+    decltype(&Impl::appendStatic) contacts;
+};
+
+inline Coverage World::Impl::StepView::operator()(const Sweep &s) const {
+    if (chunks)
+        return (chunks->view.*chunks->covered)(s);
+    return custom ? (*custom)(s) : Coverage::ready;
+}
 
 } // namespace omg::physics::rigid

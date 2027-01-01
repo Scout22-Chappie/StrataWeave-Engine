@@ -1,0 +1,129 @@
+name: SDK
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: sdk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  consumers:
+    name: ${{ matrix.os }} / ${{ matrix.config }} / ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        config: [Debug, Release]
+        lane: [core, headless, Vulkan, DX12]
+        exclude:
+          - os: ubuntu-24.04
+            lane: DX12
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      LANE: ${{ matrix.lane }}
+      CONFIG: ${{ matrix.config }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check application boundaries
+        if: matrix.lane == 'core'
+        run: python -B tests/sdk/boundaries.py .
+
+      - name: Linux toolchain and dependencies
+        if: runner.os == 'Linux'
+        run: |
+          packages=(g++-14 ninja-build libglm-dev)
+          if [[ $LANE != core ]]; then packages+=(libjson-c-dev libpng-dev libjpeg-dev); fi
+          if [[ $LANE == Vulkan ]]; then
+            packages+=(libvulkan-dev glslc spirv-tools mesa-vulkan-drivers vulkan-validationlayers)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        if: runner.os == 'Linux' && matrix.lane == 'Vulkan'
+        with:
+          repository: libsdl-org/SDL
+          ref: release-3.2.20
+          path: .ci-sdl
+          persist-credentials: false
+      - name: Build SDL3 and select Mesa Lavapipe
+        if: runner.os == 'Linux' && matrix.lane == 'Vulkan'
+        run: |
+          cmake -S .ci-sdl -B "$RUNNER_TEMP/sdl" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/deps" -DSDL_UNIX_CONSOLE_BUILD=ON \
+            -DSDL_TEST_LIBRARY=OFF -DSDL_VULKAN=ON -DSDL_WAYLAND=OFF
+          cmake --build "$RUNNER_TEMP/sdl" --target install
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/deps" >> "$GITHUB_ENV"
+          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${drivers[0]}"
+          echo "VK_DRIVER_FILES=${drivers[0]}" >> "$GITHUB_ENV"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        if: runner.os == 'Windows' && (matrix.lane == 'Vulkan' || matrix.lane == 'DX12')
+        with:
+          version: 1.4.309.0
+          cache: true
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ matrix.os }}-${{ matrix.lane }}-${{ hashFiles('.github/workflows/sdk.yml') }}
+      - name: Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_BINARY_CACHE = "$env:RUNNER_TEMP/vcpkg-cache"
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          $ports = @('glm')
+          if ($env:LANE -ne 'core') { $ports += @('json-c', 'libpng') }
+          if ($env:LANE -in 'Vulkan','DX12') { $ports += 'sdl3[vulkan]' }
+          vcpkg install --triplet x64-windows @ports
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          "CMAKE_TOOLCHAIN_FILE=$root/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
+          $bin = if ($env:CONFIG -eq 'Debug') { 'debug/bin' } else { 'bin' }
+          "$root/installed/x64-windows/$bin" >> $env:GITHUB_PATH
+
+      - name: Source and moved package consumers
+        id: sdk
+        shell: pwsh
+        run: |
+          $options = @('--config', $env:CONFIG)
+          if ($IsLinux) { $options += '--jpeg' }
+          switch ($env:LANE) {
+            core { $profiles = @('foundation', 'physics', 'animation', 'ui', 'diffusion') }
+            headless { $profiles = @('animation-generic', 'physics-core', 'importers', 'headless') }
+            default {
+              $profiles = @('graphics', 'full')
+              $options += @('--backend', $env:LANE)
+              if ($IsWindows) { $options += '--compile-only-gpu' }
+            }
+          }
+          python -u tests/sdk/relocate.py "$env:RUNNER_TEMP/sdk" @options --profiles @profiles
+      - name: Native project and tool tests
+        if: runner.os == 'Linux' && matrix.lane == 'Vulkan' && matrix.config == 'Release'
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSW_BUILD_TESTS=ON -DSW_BUILD_ANIMATION=ON -DSW_BUILD_IMPORTERS=ON -DSW_WITH_JPEG=ON \
+            -DSW_BUILD_PHYSICS=ON -DSW_BUILD_AGENT=ON -DSW_BUILD_UI=ON -DSW_ENABLE_DIFFUSION=ON \
+            -DSW_BUILD_GRAPHICS=ON -DOMG_RHI=Vulkan
+          cmake --build "$RUNNER_TEMP/native"
+          ctest --test-dir "$RUNNER_TEMP/native" --no-tests=error --output-on-failure
+      - name: Report graphics coverage
+        if: always() && (matrix.lane == 'Vulkan' || matrix.lane == 'DX12')
+        shell: bash
+        run: |
+          echo "$LANE physical GPU: not_verified" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $RUNNER_OS == Linux && '${{ steps.sdk.outcome }}' == success ]]; then
+            echo 'Vulkan software (Mesa Lavapipe, validation enabled): passed' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ $RUNNER_OS == Linux ]]; then
+            echo 'Vulkan software validation failed or incomplete; see build and test logs' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$LANE software GPU: not_verified (compile and CPU lane only)" >> "$GITHUB_STEP_SUMMARY"
+          fi

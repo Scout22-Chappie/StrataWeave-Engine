@@ -1,4 +1,4 @@
-#include "engine/physics/vehicle_tire.hpp"
+#include "engine/physics/vehicle_occupant.hpp"
 #include "engine/physics/character_obstacles.hpp"
 #include <algorithm>
 #include <cmath>

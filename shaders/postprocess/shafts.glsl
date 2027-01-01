@@ -96,7 +96,9 @@ vec4 shafts(ivec2 halfPixel) {
     vec2 uv = (vec2(p)+.5) / vec2(textureSize(depthImage,0));
     float depth = texelFetch(depthImage,p,0).r;
     float z = min(60000.,viewDepth(depth));
+#ifndef SW_CORE_ONLY
     if (scene.weatherSurface.w < 0.) return vec4(0.,0.,0.,z);
+#endif
     vec3 eye, ray;
     float reach;
     if (scene.settings.z > .5) {
@@ -109,10 +111,14 @@ vec4 shafts(ivec2 halfPixel) {
         ray = normalize(positionAt(uv,scene.settings.w > 0. ? .5 : .99) - eye);
         reach = z / dot(ray,transpose(scene.viewProjection)[3].xyz);
     }
+#ifdef SW_CORE_ONLY
+    const float haze = 0., rain = 0.;
+#else
     float wet = unpackUnorm4x8(uint(scene.weatherSurface.x)).x;
     float haze = 1. - exp(-scene.fogLightning.x*250. - scene.weatherMotion.y*.09 - wet*.24);
-    vec3 energy = sunColumn(eye,ray,reach,haze,halfPixel);
     float rain = smoothstep(0.,1.,scene.weatherMotion.y);
+#endif
+    vec3 energy = sunColumn(eye,ray,reach,haze,halfPixel);
     float sigma = .0016 + .0055*haze/(1.+4.*haze*rain);
     for (int i = 0; i < int(scene.settings.y); ++i)
         energy += spotColumn(scene.lights[i],eye,ray,reach,sigma,rain);

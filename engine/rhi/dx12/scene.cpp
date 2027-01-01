@@ -1,8 +1,9 @@
 #include "resources.hpp"
+#include "engine/rhi/draw_list.hpp"
 
 namespace omg::dx {
 constexpr UINT shadowSize = OMG_SHADOW_SIZE;
-void Targets::create(ID3D12Device *device, UINT w, UINT h, const Frame &frame) {
+void Targets::create(ID3D12Device *device, UINT w, UINT h) {
     width = w;
     height = h;
     rtv.create(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, firstPostRTV + UINT(optics.size()));
@@ -11,6 +12,16 @@ void Targets::create(ID3D12Device *device, UINT w, UINT h, const Frame &frame) {
     temporal.reset();
     dsv.create(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2);
     localBytes = 0;
+    shadow = {};
+    z = {};
+    color = {};
+    specular = {};
+    surface = {};
+}
+
+// Triangle frames only use the display target. Delay allocation so the
+// optimized HDR and depth clear values come from the first real scene.
+void Targets::createScene(ID3D12Device *device, const Frame &frame) {
     auto target = [&](Image &image, DXGI_FORMAT format, UINT index, UINT x, UINT y) {
         const bool isDepth = format == depth;
         D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, x, y, 1, 1,
@@ -30,15 +41,27 @@ void Targets::create(ID3D12Device *device, UINT w, UINT h, const Frame &frame) {
         } else device->CreateRenderTargetView(image.resource.Get(), nullptr, rtv.cpu(index));
     };
     target(shadow, depth, 0, shadowSize, shadowSize);
-    target(z, depth, 1, w, h);
-    target(color, hdr, 2, w, h);
-    target(specular, hdr, 3, w, h);
-    target(surface, opticalFormat, 4, w, h);
+    target(z, depth, 1, width, height);
+    target(color, hdr, 2, width, height);
+    target(specular, hdr, 3, width, height);
+    target(surface, opticalFormat, 4, width, height);
 }
 
 // A completed fence protects all views from the previous submission.
 // History and Adapted exchange roles, never RTV descriptors in flight.
 void Targets::prepareOptics(ID3D12Device *device, Commands *cmd, const RenderGraph &graph) {
+    // Both rotating pairs may change roles below. Only retire the entire
+    // pair if the pass disappeared, or its reader when history is disabled.
+    auto release = [&](UINT i) {
+        if (auto &image = optics[i]; image.resource) {
+            localBytes -= bytes(device, image.resource.Get());
+            image = {};
+        }
+    };
+    for (auto pass : opticalPasses)
+        if (!graph.uses(opticalOutput(pass))) release(slot(opticalOutput(pass)));
+    if (!graph.uses(History)) release(slot(History));
+    if (!graph.uses(TemporalHistory)) release(slot(TemporalHistory));
     for (auto pass : graph.executionOrder()) {
         if (!optical(pass)) continue;
         const auto allocateTarget = [&](UINT i) {
@@ -118,8 +141,7 @@ struct Scene::Impl {
             resource = buffer(uploads.device, std::bit_ceil(size), D3D12_HEAP_TYPE_UPLOAD);
         return resource.Get();
     }
-    std::vector<UINT> instanceOffsets;
-    std::vector<glm::mat4> instances;
+    scene_detail::DrawList draws;
     Impl(ID3D12Device *dev, const std::filesystem::path &shaderRoot)
         : uploads{dev}, materials(dev), pipelines(dev, shaderRoot) {}
 
@@ -130,46 +152,22 @@ struct Scene::Impl {
         stats.visible = frame.triangle() ? 0 : frame.visible;
         stats.culled = frame.triangle() ? 0 : frame.culled;
         stats.meshBytes = stats.skinUploadBytes = stats.paletteBytes = 0;
+        if (!frame.triangle() && !targets.color.resource) targets.createScene(uploads.device, frame);
         targets.prepareOptics(uploads.device, cmd, frame.graph());
         stats.deviceLocalBytes = targets.localBytes;
         geometry.begin();
         materials.begin();
         if (!frame.triangle()) {
-            if (frame.depthPost() && frame.reverseNear > 0)
-                throw std::invalid_argument("depth post requires standard projection");
-            if (frame.lights.size() > 16 || (!frame.volumes.empty() && frame.volumes.size() != frame.lights.size()))
-                throw std::invalid_argument("invalid light or volume count");
+            draws.prepare(frame);
             targets.temporal.begin(frame, targets.width, targets.height);
             auto u = targets.temporal.uniforms(frame);
             auto *scene = reserve(uniforms, sizeof(u));
             std::memcpy(Mapping(scene).data, &u, sizeof(u));
             cmd->SetGraphicsRootConstantBufferView(0, scene->GetGPUVirtualAddress());
             for (auto &mesh : frame.residentMeshes) geometry.pin(cmd, uploads, mesh, stats);
-            instanceOffsets.assign(frame.draws.size(), 0);
-            instances.clear();
-            instances.emplace_back(1.f);
             for (auto &d : frame.draws) {
                 if (!d.visible && !(d.castsShadow && frame.shadows)) continue;
-                d.material.validate();
-                if ((frame.reverseNear > 0 && d.material.model != Material::Model::Standard &&
-                     d.material.model != Material::Model::Glass) || (d.material.blended() && d.castsShadow))
-                    throw std::invalid_argument("unsupported interior draw");
-                if (!(d.coverage.lower >= 0 && d.coverage.lower <= d.coverage.upper && d.coverage.upper <= 1) ||
-                    (d.coverage.region != Coverage::Region::Everywhere &&
-                     !(frame.blendSphere.w > 0 && std::isfinite(glm::length(frame.blendSphere)))))
-                    throw std::invalid_argument("invalid coverage");
                 geometry.pin(cmd, uploads, d.mesh, stats);
-                scene_detail::validateSkin(d, frame.joints.size());
-                if (!d.count || d.count % 3 || UINT64(d.first) + d.count > d.mesh->indices.size())
-                    throw std::invalid_argument("draw outside mesh");
-                if (d.instances) {
-                    auto &models = *d.instances;
-                    if (models.empty() || models.size() > (1u << 20) - instances.size() ||
-                        d.material.model == Material::Model::Glass)
-                        throw std::invalid_argument("invalid mesh instance batch");
-                    instanceOffsets[&d - frame.draws.data()] = UINT(instances.size());
-                    instances.insert(instances.end(), models.begin(), models.end());
-                }
                 if (d.material.textured()) materials.use(cmd, uploads, d.material);
             }
             if (frame.uiOverlay) {
@@ -185,7 +183,8 @@ struct Scene::Impl {
                 cmd->SetGraphicsRootShaderResourceView(5, data->GetGPUVirtualAddress());
                 stats.paletteBytes = bytes;
             }
-            UINT size = UINT(instances.size() * sizeof(glm::mat4));
+            const auto instances = draws.instances();
+            UINT size = UINT(instances.size_bytes());
             auto *data = reserve(transforms, size);
             std::memcpy(Mapping(data).data, instances.data(), size);
             D3D12_VERTEX_BUFFER_VIEW view{data->GetGPUVirtualAddress(), size, sizeof(glm::mat4)};
@@ -261,22 +260,23 @@ struct Scene::Impl {
         }
         const bool shadow = pass == PassId::Shadow;
         ID3D12PipelineState *bound{};
-        for (auto &d : frame.draws) {
-            if (shadow ? !d.castsShadow || !frame.shadows : !d.visible) continue;
-            auto &m = d.material;
-            auto pipeline = pipelines.get({pass, !shadow && frame.reverseNear > 0, !d.coverage.full(),
-                m.alphaCutoff > 0, !shadow && d.strandFringe, !shadow && m.model != Material::Model::Standard,
-                !shadow && m.blended(), false, false, d.jointCount != 0, false, m.model == Material::Model::Weather});
+        draws.each(frame, shadow, [&](const Draw &d, UINT first, UINT count) {
+            const auto &m = d.material;
+            auto pipeline = pipelines.get({.pass = pass, .reverse = !shadow && frame.reverseNear > 0,
+                .transition = !d.coverage.full(), .cutout = m.alphaCutoff > 0, .fringe = !shadow && d.strandFringe,
+                .interior = !shadow && m.model != Material::Model::Standard && m.model != Material::Model::Pbr,
+                .blend = !shadow && m.blended(), .skinned = d.jointCount != 0,
+                .weather = !shadow && m.model == Material::Model::Weather, .pbr = !shadow && m.model == Material::Model::Pbr});
             if (pipeline != bound) cmd->SetPipelineState(bound = pipeline);
             materials.bind(cmd, m);
             geometry.bind(cmd, d.mesh.get());
             auto data = shadow ? scene_detail::objectData(d) : targets.temporal.object(d);
-            UINT base[]{0, instanceOffsets[&d - frame.draws.data()]};
+            UINT base[]{0, first};
             cmd->SetGraphicsRoot32BitConstants(1, sizeof(data)/4, &data, 0);
             cmd->SetGraphicsRoot32BitConstants(2, 2, base, 0);
-            cmd->DrawIndexedInstanced(d.count, d.instances ? UINT(d.instances->size()) : 1, d.first, 0, base[1]);
+            cmd->DrawIndexedInstanced(d.count, count, d.first, 0, first);
             ++stats.draws;
-        }
+        });
     }
 };
 

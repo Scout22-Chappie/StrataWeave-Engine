@@ -1,8 +1,8 @@
 #pragma once
-#include "engine/physics/vehicle_controller.hpp"
+#include "engine/physics/vehicle_cabin.hpp"
+#include "engine/physics/vehicle_tire.hpp"
 
 namespace omg::physics::vehicle::detail {
-struct Vehicle;
 struct DoorScene {
     const rigid::StaticView &view;
     const rigid::World &world;
@@ -21,6 +21,15 @@ struct Passengers {
     std::array<SeatBinding, maxSeats> links{};
     bool occupied() const;
     bool contains(BodyId) const;
+};
+struct Vehicle : Dynamics {
+    using Dynamics::Dynamics;
+    double pushUsed{};
+    bool rightingRequested{};
+    VehicleInput latched{};
+    std::optional<unsigned> heldDoor;
+    Passengers passengers;
+    std::unique_ptr<Cabin> cabin;
 };
 DoorLeaf leaf(const Vehicle &, unsigned door);
 BoardStatus board(Vehicle &, unsigned seat, CharacterCoupling &, const DoorScene &);

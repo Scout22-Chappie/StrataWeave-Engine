@@ -91,8 +91,8 @@ namespace {
 using Map = std::array<int, jointCapacity>;
 using Points = std::array<V, jointCapacity>;
 using Rotations = std::array<Q, jointCapacity>;
-void forward(const Library &lib, std::span<Transform> pose) {
-    for (unsigned i : lib.order) {
+void forward(const Library &lib, std::span<Transform> pose, std::span<const unsigned> order) {
+    for (unsigned i : order) {
         int p = lib.nodes[i].parent;
         if (p < 0)
             continue;
@@ -174,7 +174,7 @@ struct Source {
 
     Source(Library file, const Points &target)
         : library(std::move(file)), map(mapping(library)), local(rest(library)), world(local), native(true) {
-        forward(library, world);
+        forward(library, world, library.order);
         for (const auto &node : world)
             if (!glm::all(glm::greaterThan(node.scale, V(0))))
                 throw std::runtime_error("non-positive humanoid bind scale");
@@ -244,7 +244,7 @@ struct Source {
             const unsigned i = unsigned(map[j]);
             result[j].scale = work[i].scale / local[i].scale;
         }
-        forward(library, work);
+        forward(library, work, library.order);
         Rotations global;
         for (unsigned j = 0; j < map.size(); ++j) {
             const int i = map[j], p = parent(j);
@@ -273,58 +273,55 @@ struct MotionBank::Data {
     std::array<std::optional<Entry>, std::size(names)> slots;
     size_t workspace{};
 };
-MotionBank::MotionBank(const std::filesystem::path &directory, const Library &target) {
-    auto data = std::make_shared<Data>();
+MotionBank::Builder::Builder(const Library &target) : data(std::make_shared<Data>()) {
     auto world = rest(target);
-    forward(target, world);
-    const auto positions = centres(mapping(target), world);
-    std::array<int, std::size(names)> priority{};
-    auto load = [&](Library lib, const std::string &stem, int rank) {
-        const auto index = unsigned(data->sources.size());
-        bool used = false;
-        for (unsigned k = 0; k < lib.clips.size(); ++k) {
-            const auto &clip = lib.clips[k];
-            auto slot = lib.clips.size() == 1 ? action(stem) : std::nullopt;
-            if (!slot)
-                slot = action(clip.name);
-            if (!slot)
-                continue;
-            if (!(clip.duration > 0) || !std::ranges::any_of(clip.channels, [&](auto &c) {
-                    auto j = jointIndex(lib.nodes[c.node].name);
-                    return j && *j < 13 && c.path == Path::rotation;
-                }))
-                throw std::runtime_error("missing timed body rotation: " + clip.name);
-            const auto id = unsigned(*slot);
-            if (priority[id] == rank)
-                throw std::runtime_error("ambiguous action: " + std::string(name(*slot)));
-            priority[id] = rank;
-            data->slots[id] = Data::Entry{index, k};
-            used = true;
-        }
-        if (used) {
-            auto &source = data->sources.emplace_back(std::move(lib), positions);
-            if (!source.native)
-                data->workspace = std::max(data->workspace, source.local.size());
-        } else if (rank == 3)
-            throw std::runtime_error("no named character action in " + stem);
-    };
-    const auto pack = directory / "locomotion.glb";
-    if (std::filesystem::exists(pack))
-        load(loadLibrary(pack), "locomotion", 1);
-    if (!target.clips.empty())
-        load(target, "", 2);
-    std::vector<std::filesystem::path> files;
-    if (std::filesystem::exists(directory))
-        for (const auto &file : std::filesystem::directory_iterator(directory))
-            if (file.path().extension() == ".glb" && file.path() != pack)
-                files.push_back(file.path());
-    std::ranges::sort(files);
-    for (auto &path : files)
-        load(loadLibrary(path), path.stem().string(), 3);
+    forward(target, world, detail::hierarchy(target.nodes));
+    positions = centres(mapping(target), world);
+}
+void MotionBank::Builder::add(Library lib, std::string_view stem, int rank) {
+    lib.order = detail::hierarchy(lib.nodes);
+    const auto index = unsigned(data->sources.size());
+    bool used = false;
+    for (unsigned k = 0; k < lib.clips.size(); ++k) {
+        const auto &clip = lib.clips[k];
+        detail::validateClip(clip, lib.nodes);
+        auto slot = lib.clips.size() == 1 ? action(stem) : std::nullopt;
+        if (!slot)
+            slot = action(clip.name);
+        if (!slot)
+            continue;
+        if (!(clip.duration > 0) || !std::ranges::any_of(clip.channels, [&](const Channel &c) {
+                auto j = jointIndex(lib.nodes[c.node].name);
+                return j && *j < 13 && c.path == Path::rotation;
+            }))
+            throw std::runtime_error("missing timed body rotation: " + clip.name);
+        const auto id = unsigned(*slot);
+        if (priority[id] == rank)
+            throw std::runtime_error("ambiguous action: " + std::string(name(*slot)));
+        priority[id] = rank;
+        data->slots[id] = Data::Entry{index, k};
+        used = true;
+    }
+    if (used) {
+        auto &source = data->sources.emplace_back(std::move(lib), positions);
+        if (!source.native)
+            data->workspace = std::max(data->workspace, source.local.size());
+    } else if (rank == 3)
+        throw std::runtime_error("no named character action in " + std::string(stem));
+}
+std::shared_ptr<const MotionBank::Data> MotionBank::Builder::finish() {
     for (unsigned i = 0; i < data->slots.size(); ++i)
         if (!data->slots[i])
             throw std::runtime_error("missing required clip: " + std::string(names[i]));
-    data_ = std::move(data);
+    return std::move(data);
+}
+MotionBank::MotionBank(Library target, std::vector<Library> overrides) {
+    Builder builder(target);
+    if (!target.clips.empty())
+        builder.add(std::move(target), {}, 2);
+    for (auto &lib : overrides)
+        builder.add(std::move(lib), {}, 3);
+    data_ = builder.finish();
 }
 std::size_t MotionBank::workspace() const { return data_->workspace; }
 float MotionBank::duration(Action a) const {

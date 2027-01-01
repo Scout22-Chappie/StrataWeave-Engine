@@ -7,6 +7,9 @@ float karisWeight(vec3 c) {
 // contribute the projected solar disk through its optical column.
 vec3 sourceRadiance(sampler2D image,ivec2 pixel) {
     vec4 hdr=texelFetch(image,pixel,0);
+#ifdef SW_CORE_ONLY
+    return hdr.rgb;
+#else
     if (hdr.a>0. || scene.windPlanet.w<=0. || scene.sky.w>=.03 || scene.cloudParams.z>=.03 ||
         scene.weatherSurface.w<0. || scene.settings.z>0.) return hdr.rgb;
     vec4 sun=scene.viewProjection*vec4(scene.lightDirection.xyz,0.);
@@ -19,6 +22,7 @@ vec3 sourceRadiance(sampler2D image,ivec2 pixel) {
     float limb=.36+.64*sqrt(max(0.,1.-solar*solar));
     return vec3(110.,102.,92.)*limb*(1.-smoothstep(.84,1.18,solar))
            *sunPath(max(eyeHeight(),0.),dot(scene.lightDirection.xyz,scene.sky.xyz));
+#endif
 }
 // Threshold in scene units, independent of iris adaptation. Saturated
 // indicators get the same soft toe as a broadband source of equal peak.

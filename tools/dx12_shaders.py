@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from shutil import copyfile
 import re
 import subprocess
 import sys
@@ -31,11 +32,28 @@ def translate(cross, source, module):
 def build(directory, cross, dxc):
     out = Path(directory)
     manifest = json.loads((out / "manifest.json").read_text())
+    cache = out.parent / "shader-cache"
+    # Include converter and compiler identities: a toolchain change invalidates
+    # bytecode even if the SPIR-V and translation options did not change.
+    toolchain = sha256(Path(__file__).read_bytes())
+    for tool in (cross, dxc):
+        toolchain.update(Path(tool).read_bytes())
     with TemporaryDirectory(dir=out) as stage:
         for name, module in manifest["modules"].items():
             source = out / (name + ".spv")
             if sha256(source.read_bytes()).hexdigest() != module["sha256"]:
                 raise ValueError(f"{source.name}: shader does not match manifest")
+            digest = toolchain.copy()
+            digest.update(name.encode())
+            digest.update(module["sha256"].encode())
+            key = digest.hexdigest()
+            outputs = [name + ".dxil"]
+            if name == "mesh_cutout.frag":
+                outputs.append("strand.frag.dxil")
+            if all((cache / (key + file)).exists() for file in outputs):
+                for file in outputs:
+                    copyfile(cache / (key + file), Path(stage) / file)
+                continue
             hlsl = translate(cross, source, module)
             path = Path(stage) / (name + ".hlsl")
             path.write_text(hlsl)
@@ -48,6 +66,10 @@ def build(directory, cross, dxc):
                     raise ValueError("Missing strand fringe specialization constant")
                 subprocess.run([*args, "-DSPIRV_CROSS_CONSTANT_ID_0=1",
                                 "-Fo", Path(stage) / "strand.frag.dxil"], check=True)
+            for file in outputs:
+                pending = Path(stage) / "cache.tmp"
+                copyfile(Path(stage) / file, pending)
+                pending.replace(cache / (key + file))
 
         for path in Path(stage).glob("*.dxil"):
             path.replace(out / path.name)

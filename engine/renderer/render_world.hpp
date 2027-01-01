@@ -34,7 +34,9 @@ inline void submitInstance(Frame &frame, const Geometry &geometry, glm::mat4 mod
             throw std::out_of_range("missing material slot");
         const auto &material = materials[part.materialSlot];
         material.validate();
-        frame.draws.push_back({mesh, part.first, part.count, visible, casts, model, material});
+        const bool castsPart = casts && !material.blended();
+        if (visible || castsPart)
+            frame.draws.push_back({mesh, part.first, part.count, visible, castsPart, model, material});
     }
 }
 } // namespace omg

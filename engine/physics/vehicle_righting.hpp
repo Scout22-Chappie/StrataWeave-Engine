@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/physics/vehicle_tire.hpp"
+#include "engine/physics/vehicle_occupant.hpp"
 
 namespace omg::physics::vehicle::detail {
 // Called on a fresh trial. A missing swept volume rejects the entire world tick.

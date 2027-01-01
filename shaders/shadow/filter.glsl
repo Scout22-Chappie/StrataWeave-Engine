@@ -76,6 +76,7 @@ float biasedVisibility(vec4 lightSpace, float bias, int taps) {
     float value = float(receiver <= textureLod(shadowMap, uv, 0.).r);
 #endif
     float strength = scene.eye.w;
+#ifndef SW_PBR
     if ((scene.sky.w < -.5 || planetary() || scene.settings.w > 0.) && scene.settings.z <= 0.) {
         // The local shadow map follows the eye. Fade its border in
         // light space before a receiver leaves the finite projection.
@@ -83,6 +84,7 @@ float biasedVisibility(vec4 lightSpace, float bias, int taps) {
         strength *= 1. - smoothstep(.74, 1., edge);
         strength *= smoothstep(0., .05, min(ndc.z, 1.-ndc.z));
     }
+#endif
     return mix(1., value, strength);
 }
 

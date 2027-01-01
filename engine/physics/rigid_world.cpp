@@ -129,10 +129,20 @@ Gravity::Gravity(D center, float magnitude) : center_(center), acceleration_(mag
     if (!finite(center) || !(magnitude > 0 && std::isfinite(magnitude)))
         throw std::invalid_argument("invalid radial field");
 }
+Gravity::Gravity(Field field, const void *context) : acceleration_(0), field_(field), context_(context) {
+    if (!field)
+        throw std::invalid_argument("missing gravity field");
+}
 Gravity::Gravity(const LocalGrid &grid, D acceleration) : Gravity(V(acceleration)) {
     grid_ = &grid;
 }
 V Gravity::at(D position, V velocity) const {
+    if (field_) {
+        const V g = field_(context_, position, velocity);
+        if (!finite(g))
+            throw std::domain_error("non-finite gravity field");
+        return g;
+    }
     if (grid_)
         return V(grid_->acceleration(position, D(velocity), D(acceleration_)));
     if (!center_)
@@ -183,6 +193,7 @@ BodyHandle World::create(Body body, V centerOffset) {
     const auto added =
         x.states.insert(pos, State{body.id, handle, body.pose, body.pose, body.velocity, body.spin});
     x.indexPublished(*added);
+    ++x.topology;
     return handle;
 }
 
@@ -195,6 +206,8 @@ void World::destroy(BodyHandle handle) {
     if (!key)
         throw std::invalid_argument("stale rigid body handle");
     const BodyId id = *key;
+    std::erase_if(x.joints, [handle](const Joint &joint) { return joint.a == handle || joint.b == handle; });
+    ++x.topology;
     x.wakeSupport(handle.slot);
     x.dirty = true;
     x.states.erase(std::ranges::lower_bound(x.states, id, {}, &State::id));
@@ -249,6 +262,30 @@ void World::execution(Execution policy) {
     }
     x.policy = policy;
 }
+void World::setPose(BodyHandle handle, Pose pose) {
+    if (!finite(pose.center) || !unit(pose.rotation))
+        throw std::invalid_argument("invalid rigid pose");
+    auto &x = *impl_;
+    auto &s = x.states[x.lookup(handle)];
+    x.wakeSupport(handle.slot);
+    s.previous = s.current = pose;
+    x.properties[handle.slot].shapeChanged = true;
+    x.invalidate(s.id);
+    x.indexPublished(s);
+    if (x.anchor)
+        x.indexAtRest(s);
+}
+
+void World::setFilter(BodyHandle handle, Filter filter) {
+    auto &x = *impl_;
+    const auto &s = x.states[x.lookup(handle)];
+    x.wakeSupport(handle.slot);
+    auto &p = x.properties[handle.slot];
+    p.filter = filter;
+    p.shapeChanged = true;
+    x.invalidate(s.id);
+}
+
 void World::setVelocity(BodyHandle handle, V linear, V angular) {
     auto &x = *impl_;
     auto &s = x.states[x.lookup(handle)];
@@ -332,8 +369,9 @@ void World::visitParts(D lo, D hi, void *context, PartVisitor visitor) const {
         const auto &p = x.properties[slot];
         const auto state = std::ranges::lower_bound(x.states, p.id, {}, &State::id);
         assert(state != x.states.end() && state->handle.slot == slot);
+        Index child = 0;
         for (const auto &part : p.pieces)
-            visitor(context, {*state, part.shape, part.offset, part.axes, p.motion, p.filter, p.mass});
+            visitor(context, {*state, part.shape, part.offset, part.axes, p.motion, p.filter, p.mass, child++});
     }
 }
 
@@ -355,6 +393,7 @@ void World::replaceShape(BodyHandle handle, std::vector<Part> parts) {
     if (p.indexed)
         x.tree.erase(handle.slot);
     p = std::move(next);
+    ++x.topology;
     x.indexPublished(s);
     x.invalidate(s.id);
 }
@@ -471,7 +510,7 @@ V World::Impl::relativeVelocity(const Block &block, const Row &row) const {
            (glm::cross(spin[block.a], row.ra) - glm::cross(spin[block.b], row.rb));
 }
 
-void World::Impl::recordImpact(const Block &block, const Row &row, BodyId other, V relative) {
+void World::Impl::recordImpact(const Block &block, const Row &row, BodyId other, V relative, bool continuous) {
     if (row.normal <= 0)
         return;
     const auto i = block.a;
@@ -482,7 +521,8 @@ void World::Impl::recordImpact(const Block &block, const Row &row, BodyId other,
     auto &out = reports->staged;
     assert(out.size() < out.capacity());
     out.push_back({a.id, other, a.motion, peer, point, M(frame.axes) * block.normal,
-                   M(frame.axes) * relative, row.normal, streamed, block.left.mass > 0, block.right.mass > 0});
+                   M(frame.axes) * relative, row.normal, streamed, block.left.mass > 0, block.right.mass > 0,
+                   substepIndex, continuous});
 }
 
 void World::Impl::solveTracked(Solver &solver, std::size_t count, Array<Contact> &out, Result &result) {
@@ -495,7 +535,7 @@ void World::Impl::solveTracked(Solver &solver, std::size_t count, Array<Contact>
     solve(solver, count, out, result);
     for (const auto &b : blocks)
         for (auto k = b.first; k < b.first + b.count; ++k)
-            recordImpact(b, pages.rows[k], out[k].b, reports->relative[k]);
+            recordImpact(b, pages.rows[k], out[k].b, reports->relative[k], false);
 }
 
 void World::Impl::resetTrial() {
@@ -605,11 +645,24 @@ void World::Impl::predict(const Gravity &gravity, bool index) {
 Surface World::Impl::narrow(Index a, Index b, float band) const {
     Surface surface{};
     const auto &left = properties[a].pieces, &right = properties[b].pieces;
+    const bool trigger = properties[a].filter.layer == Layer::trigger ||
+                         properties[b].filter.layer == Layer::trigger;
     const V relative = (base[b] - base[a]) + (dx[b] - dx[a]);
     for (Index i = 0; i < left.size(); ++i) {
         const auto &x = left[i];
         for (Index j = 0; j < right.size(); ++j) {
             const auto &y = right[j];
+            if (trigger) {
+                // Sensors need only a gap, including coincident spherical
+                // cores for which there is no unique contact normal.
+                const MovingShape one{x.shape, axes[a] * x.offset, axes[a] * x.axes, {}, {}};
+                const MovingShape two{y.shape, relative + axes[b] * y.offset, axes[b] * y.axes, {}, {}};
+                if (continuous_detail::separation(one, two).distance <= band) {
+                    surface.count = 1;
+                    return surface;
+                }
+                continue;
+            }
             const auto patch = collide(x.shape, axes[a] * x.offset, axes[a] * x.axes, y.shape,
                                        relative + axes[b] * y.offset, axes[b] * y.axes, band);
             if (patch)
@@ -925,12 +978,14 @@ void World::Impl::commit(Array<Contact> &last, Budget used) {
     lastH = h;
 }
 
-Result World::step(const Gravity &gravity, const CoverageQuery &coverage) {
-    return advance(gravity, &coverage, nullptr);
+Result World::step(const Gravity &gravity) {
+    return advance(gravity, nullptr, nullptr);
 }
 
-Result World::step(const Gravity &gravity, const StaticView &view) {
-    return advance(gravity, nullptr, &view);
+Result World::step(const Gravity &gravity, const CoverageQuery &coverage) {
+    if (!coverage)
+        throw std::invalid_argument("missing coverage query");
+    return advance(gravity, &coverage, nullptr);
 }
 
 void World::freeze() { impl_->freeze(); }
@@ -944,22 +999,18 @@ void World::Impl::freeze() {
     }
 }
 
-Result World::step(const Gravity &g, const StaticView &view, std::span<const TrialMotion> motions) {
+Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const Stream *chunks,
+                      std::span<const TrialMotion> motions) {
     for (const auto &m : motions) {
         const auto slot = impl_->states[impl_->lookup(m.body)].handle.slot;
         if (!finite(m.velocity) || !finite(m.spin) || impl_->properties[slot].motion != Motion::dynamic ||
             impl_->asleep(slot))
             throw std::invalid_argument("trial motion requires an active dynamic body and finite velocities");
     }
-    return advance(g, nullptr, &view, motions);
-}
-
-Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const StaticView *chunks,
-                      std::span<const TrialMotion> motions) {
-    const StepView view{custom, chunks};
+    const Impl::StepView view{custom, chunks};
     auto &x = *impl_;
     auto &p = x.pages;
-    const auto epoch = chunks ? std::optional(chunks->epoch()) : std::nullopt;
+    const auto epoch = chunks ? std::optional(chunks->epoch) : std::nullopt;
     x.collectActive();
     struct Trial {
         Impl &impl;
@@ -969,7 +1020,7 @@ Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const
                 impl.rollback();
         }
     } trial{x};
-    const auto scene = chunks ? chunks->scene() : 0;
+    const auto scene = chunks ? chunks->scene : 0;
     if (x.sleepers) {
         if (x.priorGravity != gravity || x.scene != scene)
             x.wakeAll();
@@ -977,8 +1028,8 @@ Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const
             for (const auto &s : x.states) {
                 const auto i = s.handle.slot;
                 if (x.asleep(i) &&
-                    !chunks->unchanged({s.current.center, s.current.center, x.properties[i].radius + skin},
-                                       *x.staticEpoch))
+                    !(chunks->view.*chunks->unchanged)(
+                        {s.current.center, s.current.center, x.properties[i].radius + skin}, *x.staticEpoch))
                     x.wake(i);
             }
         }
@@ -1016,8 +1067,8 @@ Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const
                 const double accel =
                     body.motion == Motion::dynamic ? glm::length(D(gravity.at(start, s.velocity))) : 0.;
                 const D velocity = motions.empty() ? D(s.velocity) : x.frame.offset(x.velocity[s.handle.slot]);
-                if (chunks->coverage({start, start + dt * velocity,
-                                      body.radius + skin + float(dt * dt * accel)}) == Coverage::pending) {
+                if (view({start, start + dt * velocity,
+                          body.radius + skin + float(dt * dt * accel)}) == Coverage::pending) {
                     x.freeze();
                     x.cached = dynamicCount;
                     result.status = Status::waitingForCoverage;
@@ -1031,6 +1082,7 @@ Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const
         std::size_t count = 0;
         x.completePatches = false;
         for (unsigned step = 0; step < x.timing.substeps; ++step) {
+            x.substepIndex = step;
             const auto before = x.tree.reinsertions();
             x.predict(gravity, step == 0);
             if (step == 0) {
@@ -1055,7 +1107,8 @@ Result World::advance(const Gravity &gravity, const CoverageQuery *custom, const
                     return result;
             }
             if (chunks) {
-                result.status = x.appendStatic(*chunks, old, *next, solver, result, used, count, ratio, step);
+                result.status = (x.*chunks->contacts)(chunks->view, old, *next, solver, result, used, count,
+                                                     ratio, step);
                 if (result.status == Status::insufficientCapacity)
                     return result;
                 x.completePatches = false;

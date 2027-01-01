@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(StrataWeaveEngine VERSION 0.1.0 LANGUAGES CXX)
+project(StrataWeaveEngine VERSION 0.2.0 LANGUAGES CXX)
 option(SW_BUILD_TESTS "Build SDK API tests" ${PROJECT_IS_TOP_LEVEL})
 if(SW_BUILD_TESTS)
   enable_testing()

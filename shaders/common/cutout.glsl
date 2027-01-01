@@ -1,5 +1,11 @@
 // Negative factors.z packs map flags, albedo weight and cutoff (scene_textures.hpp).
 void cutout(float alpha, vec3 worldPosition) {
+    if (pbrMaterial()) {
+        if (alpha * pbrOpacity() < float(pbrFactors() >> 14u) / 1000. ||
+            ((floatBitsToUint(drawData.factors.w) >> 31u) != 0u && !covered(worldPosition)))
+            terminateInvocation;
+        return;
+    }
     float cutoff = float(uint(-drawData.factors.z) & 8191u) / 8191.;
     // Swap axes to decorrelate the hash from the LOD coverage interval.
     float ign = fract(52.9829189 * fract(dot(floor(gl_FragCoord.yx), vec2(.06711056, .00583715))));

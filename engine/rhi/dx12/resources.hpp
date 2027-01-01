@@ -255,7 +255,7 @@ class Materials {
         for (auto &map : tile) stats.deviceLocalBytes += bytes(device, map.Get());
         for (auto &[maps, set] : sets) {
             auto view = [&](UINT slot, ID3D12Resource *resource, bool point, D3D12_TEXTURE_ADDRESS_MODE mode,
-                            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN) {
+                            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN, const TextureImage *map = nullptr) {
                 UINT index = set * 8 + slot - 1;
                 D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
                 srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -272,6 +272,15 @@ class Materials {
                 D3D12_SAMPLER_DESC sampler{};
                 sampler.Filter = point ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
                 sampler.AddressU = sampler.AddressV = sampler.AddressW = mode;
+                if (map) {
+                    auto address = [](TextureImage::Wrap wrap) {
+                        return wrap == TextureImage::Wrap::Mirror ? D3D12_TEXTURE_ADDRESS_MODE_MIRROR
+                             : wrap == TextureImage::Wrap::Clamp ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP
+                             : D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+                    };
+                    sampler.AddressU = address(map->address(map->wrapU));
+                    sampler.AddressV = address(map->address(map->wrapV));
+                }
                 sampler.MaxAnisotropy = 1;
                 sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
                 sampler.MaxLOD = D3D12_FLOAT32_MAX;
@@ -281,12 +290,12 @@ class Materials {
             constexpr UINT slots[]{1,3,7};
             for (UINT i = 0; i < 3; ++i)
                 view(slots[i], maps[i] ? textures.at(maps[i]).image.Get() : tile[i].Get(), false,
-                     maps[i] && maps[i]->clamp ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP : D3D12_TEXTURE_ADDRESS_MODE_WRAP);
+                     D3D12_TEXTURE_ADDRESS_MODE_WRAP, DXGI_FORMAT_UNKNOWN, maps[i]);
             view(2, t.shadow.resource.Get(), true, D3D12_TEXTURE_ADDRESS_MODE_BORDER, DXGI_FORMAT_R32_FLOAT);
-            view(4, t.color.resource.Get(), false, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+            view(4, t.color.resource.Get(), false, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, hdr);
             view(5, overlay, true, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
             view(6, t.z.resource.Get(), true, D3D12_TEXTURE_ADDRESS_MODE_BORDER, DXGI_FORMAT_R32_FLOAT);
-            view(8, t.specular.resource.Get(), true, D3D12_TEXTURE_ADDRESS_MODE_BORDER);
+            view(8, t.specular.resource.Get(), true, D3D12_TEXTURE_ADDRESS_MODE_BORDER, hdr);
         }
         ID3D12DescriptorHeap *heaps[]{views.handle.Get(), samplers.handle.Get()};
         cmd->SetDescriptorHeaps(2, heaps);

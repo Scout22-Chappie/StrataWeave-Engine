@@ -112,13 +112,14 @@ struct Targets {
     }
     void prepareOptics(ID3D12Device *, Commands *, const RenderGraph &);
     UINT64 localBytes{};
-    void create(ID3D12Device *, UINT w, UINT h, const Frame &frame);
+    void create(ID3D12Device *, UINT w, UINT h);
+    void createScene(ID3D12Device *, const Frame &);
     void begin(Commands *, const Frame &, PassId, Image &output, UINT index);
 };
 
 struct PipelineKey {
     PassId pass;
-    bool reverse{}, transition{}, cutout{}, fringe{}, interior{}, glass{}, walk{}, overlay{}, skinned{}, planetTone{}, weather{};
+    bool reverse{}, transition{}, cutout{}, fringe{}, interior{}, blend{}, walk{}, overlay{}, skinned{}, planetTone{}, weather{}, pbr{};
     auto operator<=>(const PipelineKey &) const = default;
 };
 class Pipelines {

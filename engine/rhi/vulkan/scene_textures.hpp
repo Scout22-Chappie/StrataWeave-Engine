@@ -184,8 +184,8 @@ class SceneTextures {
         for (auto &[_, entry] : materials) bindings.freeSets.push_back(entry.set);
         materials.clear();
     }
-    template<class Update>
-    void finish(Bindings &bindings, MaterialImages defaults, VkSampler repeat, VkSampler clamp, Update update) {
+    template<class Sampler, class Update>
+    void finish(Bindings &bindings, MaterialImages defaults, Sampler sampler, Update update) {
         std::erase_if(materials, [&](const auto &pair) {
             if (pair.second.used) return false;
             bindings.freeSets.push_back(pair.second.set);
@@ -197,7 +197,7 @@ class SceneTextures {
             auto images = defaults;
             for (unsigned i = 0; i < maps.size(); ++i) {
                 if (auto *map = maps[i])
-                    images[i] = {map->clamp ? clamp : repeat, textures.at(map).image.view,
+                    images[i] = {sampler(*map), textures.at(map).image.view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             }
             entry.set = bindings.allocate();

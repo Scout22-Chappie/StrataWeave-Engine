@@ -1,48 +1,12 @@
 #pragma once
 #include "engine/physics/vehicle_rolling.hpp"
-#include "engine/physics/static_stream.hpp"
-#include "engine/physics/water_query.hpp"
-#include "engine/physics/vehicle_spec.hpp"
+#include "engine/physics/vehicle_dynamics.hpp"
 #include "engine/physics/character_coupling.hpp"
 #include <variant>
 
 namespace omg::physics::vehicle {
 using VehicleHandle = Handle<struct VehicleTag>;
-using StepStatus = rigid::Status;
-enum class TurnSignal { off, left, right, hazard };
-struct VehicleInput {
-    float throttle{}, brake{}, steer{};
-    bool handbrake{}, reverse{}, abs = true, tcs = true;
-    bool headlights{}, neutral{};
-    TurnSignal indicator{};
-};
-struct RoadWeather {
-    float wetness{}, snow{}, glaze{};
-    glm::vec3 wind{};
-    // Optional material table indexed by chunk object and triangle feature.
-    float (*grip)(BodyId, rigid::FeatureId) = nullptr;
-};
-enum class WheelContactState { airborne, rolling, limited };
-struct WheelState {
-    WheelContactState contact{};
-    float compression{}, steer{}, omega{}, roll{}, slip{}, slipAngle{}, load{}, friction{};
-    bool absActive{}, tcsActive{};
-    float waterDepth{};
-};
-enum class EngineFault { none, flooded, isolated };
-enum class RestartResult { none, restarted, submerged };
-enum class RightingStatus {
-    idle,
-    queued,
-    notOverturned,
-    movingTooFast,
-    waitingForCoverage,
-    obstructed,
-    active,
-    completed
-};
 struct RequestRighting {};
-enum class OccupantState { Outside, OpeningToBoard, Seated, OpeningToExit };
 enum class BoardStatus {
     opening,
     staleHandle,
@@ -64,11 +28,6 @@ enum class DisembarkStatus {
     movingTooFast,
     allExitsBlocked,
     waitingForCoverage
-};
-struct SeatState {
-    BodyId occupant{};
-    OccupantState state = OccupantState::Outside;
-    unsigned door{};
 };
 enum class CabinStatus {
     entered,
@@ -112,44 +71,11 @@ struct RolloverEvent {
     bool overturned;
 };
 using VehicleEvent = std::variant<CollisionEvent, BoardEvent, DisembarkEvent, RolloverEvent>;
-struct VehicleSnapshot {
-    Pose pose{};
-    glm::vec3 velocity{}, spin{};
-    float rpm{};
-    int gear = 1;
-    bool brakeLights{}, reverseLights{};
-    unsigned count{};
-    std::array<WheelState, maxWheels> wheels{};
-    EngineFault fault{};
-    RestartResult restart{};
-    float submergence{}, waterDepth{}, intakeDepth{}, thrust{};
-    double exposure{};
-    std::array<SeatState, maxSeats> seats{};
-    std::array<float, maxDoors> doors{};
-    std::optional<rigid::LocalGrid> grid;
-    glm::dvec3 acceleration{}, angularAcceleration{};
-    bool overturned{}, rightingActive{};
-    RightingStatus righting = RightingStatus::idle;
-    double invertedSeconds{};
-    VehicleInput controls{};
-    float powerKW{}; // delivered mechanical power at the driven wheels
-    double signalSeconds{};
-    Drive driveType{};
-};
 VehicleSnapshot interpolate(const VehicleSnapshot &, const VehicleSnapshot &, double alpha);
-struct Wrench {
-    glm::vec3 force{}, torque{};
-};
 // Borrowed, pure, allocation-free. A rejected tick may evaluate a module again.
 struct ForceModule {
     const void *context;
     Wrench (*evaluate)(const void *, VehicleHandle, const VehicleSnapshot &, float dt);
-};
-struct Spawn {
-    BodyId id;
-    VehicleSpec spec;
-    Pose pose;
-    glm::vec3 velocity{}, spin{};
 };
 // Validated save or a previously retired body. Door transitions do not
 // survive despawn. The rider belongs to exactly one simulation space.

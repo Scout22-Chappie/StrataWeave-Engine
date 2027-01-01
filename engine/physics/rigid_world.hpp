@@ -54,6 +54,27 @@ struct Body {
     bool allowSleep = true;
 };
 using BodyHandle = Handle<struct RigidTag>;
+struct QueryFilter {
+    std::uint32_t group = UINT32_MAX, mask = UINT32_MAX;
+    bool includeTriggers = false;
+    BodyHandle ignore{};
+};
+struct QueryHit {
+    BodyId id;
+    BodyHandle handle;
+    std::uint32_t part;
+    double distance;
+    glm::dvec3 point, normal; // on target, normal pointing out of target
+};
+// Positive length: bilateral distance constraint. Zero: ball-and-socket.
+// Anchors are COM-relative, in body coordinates; bias is the fraction of
+// position error to correct each substep.
+struct Joint {
+    std::uint64_t id;
+    BodyHandle a, b;
+    glm::vec3 anchorA{}, anchorB{};
+    float length{}, bias = .2f;
+};
 struct State {
     BodyId id;
     BodyHandle handle;
@@ -67,6 +88,7 @@ struct Snapshot {
 struct Event {
     BodyId a, b;
     unsigned substep;
+    bool streamed{}; // b is a chunk object, not a live body
 };
 // One positive normal impulse (N s) per contact point, in solver order.
 // World-space point on A, normal A -> B, pre-solve point velocity A - B.
@@ -79,6 +101,8 @@ struct CollisionReport {
     glm::vec3 normal, relativeVelocity;
     float impulse;
     bool streamed, appliedA, appliedB;
+    unsigned substep{};
+    bool continuous{}; // time-of-impact solve, not a discrete support row
 };
 struct Contact {
     BodyId a, b;
@@ -107,12 +131,16 @@ class Gravity {
   public:
     explicit Gravity(glm::vec3 acceleration);
     Gravity(glm::dvec3 center, float magnitude);
+    // Pure, thread-safe function of position and velocity, in world axes.
+    using Field = glm::vec3 (*)(const void *, glm::dvec3, glm::vec3);
+    Gravity(Field, const void *context);
+    bool custom() const { return field_ != nullptr; }
     // The grid is immutable and borrowed for the lifetime of this field.
     Gravity(const LocalGrid &, glm::dvec3 worldAcceleration);
     Gravity(const LocalGrid &&, glm::dvec3) = delete;
     bool movingFrame() const { return grid_ != nullptr; }
     glm::vec3 referenceAcceleration() const;
-    bool varying() const { return radial() || movingFrame(); }
+    bool varying() const { return radial() || movingFrame() || custom(); }
     glm::vec3 uniform() const { return acceleration_; }
     bool radial() const { return center_.has_value(); }
     bool operator==(const Gravity &) const = default;
@@ -122,6 +150,8 @@ class Gravity {
     std::optional<glm::dvec3> center_;
     glm::vec3 acceleration_;
     const LocalGrid *grid_{};
+    Field field_{};
+    const void *context_{};
 };
 using CoverageQuery = std::function<Coverage(const Sweep &)>;
 class StaticView;
@@ -141,6 +171,20 @@ struct PartView {
     Motion motion;
     Filter filter;
     float inverseMass;
+    std::uint32_t part;
+};
+
+// Immutable, owned checkpoint of the committed simulation. Restore into
+// the same world without changing membership, shapes or joint definitions.
+class Checkpoint {
+    friend class World;
+    struct Data;
+    std::shared_ptr<const Data> data_;
+    explicit Checkpoint(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
+  public:
+    Snapshot snapshot() const &;
+    Snapshot snapshot() const && = delete;
+    std::uint64_t revision() const;
 };
 
 // Owner-thread world. Configure, mutate membership and read borrowed views between steps.
@@ -164,12 +208,29 @@ class World {
     bool alive(BodyHandle) const;
     void configure(Schedule, std::optional<Spring> = std::nullopt);
     void execution(Execution);
+    void setPose(BodyHandle, Pose); // teleport, collapsing interpolation
+    void setFilter(BodyHandle, Filter);
+    void createJoint(Joint);
+    void destroyJoint(std::uint64_t id);
+    std::span<const Joint> joints() const;
     void setVelocity(BodyHandle, glm::vec3 velocity, glm::vec3 spin = {});
     void impulse(BodyHandle, glm::vec3 linearImpulse);
     [[nodiscard]] ImpulseStatus impulseAt(BodyHandle, glm::vec3 impulse, glm::dvec3 worldPoint);
     using PartVisitor = void (*)(void *, const PartView &);
     // Borrowed, owner-thread only. Do not mutate or nest queries in the callback.
     void visitParts(glm::dvec3 lo, glm::dvec3 hi, void *, PartVisitor) const;
+    // Closest committed body hit; positive distances in metres, directions
+    // normalized internally. Initial overlap counts as a zero-distance hit.
+    [[nodiscard]] std::optional<QueryHit> raycast(glm::dvec3 origin, glm::dvec3 direction,
+                                                  double maxDistance, QueryFilter = {}) const;
+    [[nodiscard]] std::optional<QueryHit> sphereCast(glm::dvec3 origin, double radius,
+                                                     glm::dvec3 direction, double maxDistance,
+                                                     QueryFilter = {}) const;
+    [[nodiscard]] std::optional<QueryHit> shapeCast(const Shape &, Pose, glm::dvec3 direction,
+                                                    double maxDistance, QueryFilter = {}) const;
+    // Unique bodies, in stable ID order. Returns total even if output is too small.
+    [[nodiscard]] std::size_t overlap(const Shape &, Pose, std::span<BodyHandle> output,
+                                      QueryFilter = {}) const;
     const State *state(BodyHandle) const; // null for expired handles
     Geometry geometry(BodyHandle) const;
     void replaceShape(BodyHandle, std::vector<Part>);
@@ -180,9 +241,12 @@ class World {
     void reserve(Budget);
     void freeze(); // collapse interpolation after a failed external coverage check
     std::size_t capacity() const;
+    [[nodiscard]] Result step(const Gravity &);
     [[nodiscard]] Result step(const Gravity &, const CoverageQuery &);
     [[nodiscard]] Result step(const Gravity &, const StaticView &);
-    std::uint64_t revision() const; // increments only on successful fixed steps
+    std::uint64_t revision() const; // committed tick, rewound by restore()
+    [[nodiscard]] Checkpoint save() const;
+    void restore(const Checkpoint &);
     Snapshot snapshot() const;
     std::span<const Contact> contacts() const;
     std::span<const Event> triggers() const;
@@ -193,7 +257,8 @@ class World {
     std::span<const CollisionReport> impacts() const;
 
   private:
-    Result advance(const Gravity &, const CoverageQuery *, const StaticView *, std::span<const TrialMotion> = {});
+    struct Stream;
+    Result advance(const Gravity &, const CoverageQuery *, const Stream *, std::span<const TrialMotion> = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

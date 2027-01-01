@@ -1,0 +1,56 @@
+{
+  "engine": "StrataWeave",
+  "engine_version": "0.2.0",
+  "schema_version": "strataweave.asset.v1",
+  "schema": "schemas/strataweave.asset.v1.schema.json",
+  "formats": ["glb", "gltf", "swasset.json"],
+  "gltf_version": "2.0",
+  "units": {"length": "m", "time": "s"},
+  "coordinate_system": {"handedness": "right", "up": "Y", "quaternion": "XYZW"},
+  "features": ["gltf", "glb", "pbr", "skinning", "morph_targets", "animation", "lods", "sockets", "anchors", "colliders", "instances", "cpu_preview"],
+  "extensions": {
+    "KHR_lights_punctual": {"import": "supported", "cpu_preview": true},
+    "EXT_mesh_gpu_instancing": {"import": "supported", "cpu_preview": true},
+    "KHR_materials_unlit": {"import": "supported", "cpu_preview": true},
+    "KHR_materials_emissive_strength": {"import": "supported", "cpu_preview": true},
+    "KHR_texture_transform": {"import": "supported", "cpu_preview": true},
+    "KHR_materials_clearcoat": {"import": "retained", "cpu_preview": false},
+    "KHR_materials_transmission": {"import": "retained", "cpu_preview": false},
+    "KHR_materials_ior": {"import": "retained", "cpu_preview": false},
+    "KHR_materials_sheen": {"import": "retained", "cpu_preview": false},
+    "KHR_materials_anisotropy": {"import": "retained", "cpu_preview": false}
+  },
+  "unknown_extensions": {"required": "reject", "optional": "report", "cpu_preview": false},
+  "textures": {
+    "PNG8": {"import": "supported", "decoder": "libpng"},
+    "PNG16": {"import": "supported", "decoder": "libpng"},
+    "JPEG": {"import": "build_optional", "decoder": "libjpeg"},
+    "HDR": {"import": "supported", "layout": "RGBE -Y +X flat or scanline RLE"},
+    "EXR": {"import": "supported", "layout": "single-part RGB(A) scanline HALF/FLOAT NONE/ZIPS/ZIP"},
+    "KTX2": {"import": "supported", "layout": "2D base level RGBA8/BC1/BC3/BC5 UNORM, no supercompression"},
+    "GPU_compressed": {"import": "supported", "formats": ["BC1", "BC3", "BC5"], "upload": "CPU decode, no compressed GPU upload"}
+  },
+  "materials": {
+    "import_and_cpu_preview": ["metallic_roughness", "base_color", "normal", "occlusion", "emissive", "double_sided", "OPAQUE", "MASK", "BLEND"],
+    "srgb": ["base_color.rgb", "emissive.rgb"],
+    "linear": ["base_color.a", "normal", "occlusion.r", "roughness.g", "metallic.b"]
+  },
+  "limits": {
+    "uv_sets": 2, "influence_sets": 8, "influences_per_vertex": 32,
+    "morph_targets_per_primitive": 256, "texture_dimension": 4096,
+    "input_bytes": 134217728, "decoded_bytes": 402653184,
+    "sidecar_bytes": 4194304, "prefab_roots": 65536, "expanded_prefab_mesh_instances": 1000000
+  },
+  "lod": {"selector": "distance_meters", "target": "gltf_scene", "max_additional_levels": 64},
+  "colliders": {"types": ["box", "sphere", "capsule", "convex_hull", "triangle_mesh"], "import": "shape_descriptors", "creates_physics_bodies": false},
+  "backends": {
+    "cpu_preview": {"headless": true, "passes": ["frame", "depth", "normal", "object_id"], "shadows": false, "verification": "SDK.preview and SDK.agent passed on Windows and Linux"},
+    "Vulkan": {"platforms": ["Windows", "Linux"], "shaders": "SPIR-V", "asset_rendering": "not_verified"},
+    "DirectX12": {"platforms": ["Windows"], "shaders": "DXIL", "asset_rendering": "not_verified"}
+  },
+  "verification": {
+    "scope": "0.2.0 SDK tests; not a probe of the current machine",
+    "import": "procedural GLB/glTF and Mandrel 0.6.2 static assembly",
+    "physical_gpu": "Windows NVIDIA GTX 1050 Ti: SDK.graphics PBR offscreen Vulkan and DirectX12, validation enabled"
+  }
+}

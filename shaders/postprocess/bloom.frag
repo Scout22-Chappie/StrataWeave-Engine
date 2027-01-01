@@ -1,7 +1,9 @@
 #version 450
 #include "common/scene.glsl"
 #include "common/draw.glsl"
+#ifndef SW_CORE_ONLY
 #include "lighting/atmosphere.glsl"
+#endif
 #include "common/scatter.glsl"
 layout(set=0,binding=10) uniform sampler2D source;
 layout(set=0,binding=11) uniform sampler2D detail;

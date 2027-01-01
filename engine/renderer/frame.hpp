@@ -64,7 +64,7 @@ struct Draw {
     glm::uvec4 climate{}; // Four packed RGBA8 corner samples
     Coverage coverage{};
     // Local transforms shared by opaque and shadow passes. Null is one identity.
-    // Callers submit separate draws for transparent items that require sorting.
+    // Blended instances are sorted individually; opaque batches stay intact.
     std::shared_ptr<const std::vector<glm::mat4>> instances{};
     bool strandFringe{}; // Partial coverage only, after depth-writing cards.
     std::uint32_t jointOffset{}, jointCount{};

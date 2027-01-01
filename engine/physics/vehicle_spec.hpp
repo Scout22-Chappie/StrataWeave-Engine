@@ -88,6 +88,10 @@ struct VehicleSpec {
     std::optional<CabinSpec> cabin;
     float maxSafeExitSpeed = 1.5f;
 };
+namespace detail {
+CabinSpec makeCabin(const VehicleSpec &);
+void validateCabin(const CabinSpec &);
+}
 void validate(const VehicleSpec &);
 VehicleSpec electricSedan();
 VehicleSpec trailSuv();

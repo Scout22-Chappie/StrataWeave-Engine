@@ -37,6 +37,8 @@ class Task {
   public:
     void get() const;
     [[nodiscard]] TaskState state() const;
+    [[nodiscard]] bool finished() const;
+    [[nodiscard]] std::exception_ptr error() const;
     [[nodiscard]] std::chrono::nanoseconds executionTime() const;
 };
 

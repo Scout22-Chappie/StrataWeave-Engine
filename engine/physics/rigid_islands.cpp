@@ -179,17 +179,21 @@ void World::Impl::partition(std::size_t count, Result &result) {
         }
         return i;
     };
-    for (const auto &block : std::span(pages.blocks).first(count)) {
-        if (!block.left.mass || !block.right.mass)
-            continue;
-        auto a = find(block.a), b = find(block.b);
+    const auto join = [&](Index i, Index j) {
+        auto a = find(i), b = find(j);
         if (a == b)
-            continue;
+            return;
         if (properties[a].id > properties[b].id)
             std::swap(a, b);
         islands[b].parent = a;
         islands[a].size += islands[b].size;
-    }
+    };
+    for (const auto &block : std::span(pages.blocks).first(count))
+        if (block.left.mass && block.right.mass)
+            join(block.a, block.b);
+    for (const auto &joint : joints)
+        if (properties[joint.a.slot].mass && properties[joint.b.slot].mass)
+            join(joint.a.slot, joint.b.slot);
     for (const auto &s : awake()) {
         const auto i = s.handle.slot;
         if (!properties[i].mass)
@@ -204,6 +208,21 @@ void World::Impl::partition(std::size_t count, Result &result) {
 void World::Impl::solve(Solver &solver, std::size_t count, Array<Contact> &out, Result &result) {
     partition(count, result);
     auto &p = pages;
+    if (!joints.empty()) {
+        // A joint can span contacts of different colours, including across
+        // a one-way debris boundary. Interleave in stable owner order.
+        const auto blocks = std::span(p.blocks).first(count);
+        for (auto &block : blocks)
+            solver.warm(block);
+        for (unsigned pass = 0; pass < timing.iterations; ++pass) {
+            solveJoints();
+            for (auto &block : blocks)
+                solver.solve(block);
+        }
+        for (auto &block : blocks)
+            solver.save(block, out);
+        return;
+    }
     const auto rootOf = [&](const Block &b) { return islands[b.left.mass ? b.a : b.b].parent; };
     // Small islands run to completion on one lane. Colour large graphs
     // globally, reserving a separate phase for debris reading moving cores.
@@ -333,6 +352,11 @@ void World::Impl::rest(Result &result, std::size_t count, const Gravity &gravity
         for (std::size_t k = b.first; k < b.first + b.count; ++k)
             root.supported |= pages.rows[k].normal > 0;
     }
+    // A moving constraint can inject energy without a new contact.
+    for (const auto &joint : joints) {
+        islands[islands[joint.a.slot].parent].stable = false;
+        islands[islands[joint.b.slot].parent].stable = false;
+    }
     const auto dt = timing.fixedDelta;
     for (const auto &s : awake()) {
         const auto i = s.handle.slot;
@@ -358,7 +382,8 @@ void World::Impl::rest(Result &result, std::size_t count, const Gravity &gravity
             continue;
         auto &root = islands[node.parent];
         if (s.handle.slot == node.parent)
-            root.quiet = policy.sleeping && root.stable && root.supported && !gravity.movingFrame()
+            root.quiet = policy.sleeping && root.stable && root.supported && !gravity.movingFrame() &&
+                                 !gravity.custom()
                              ? root.quiet + dt
                              : 0.;
         node.quiet = root.quiet;

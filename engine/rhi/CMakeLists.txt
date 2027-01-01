@@ -1,9 +1,9 @@
 if(OMG_RHI STREQUAL "DX12")
-  add_library(omg_rhi dx12/device.cpp dx12/pipeline.cpp dx12/scene.cpp)
+  add_library(omg_rhi STATIC dx12/device.cpp dx12/pipeline.cpp dx12/scene.cpp)
   find_package(PNG 1.6 REQUIRED)
   target_link_libraries(omg_rhi PRIVATE d3d12 dxgi PNG::PNG)
 else()
-  add_library(omg_rhi
+  add_library(omg_rhi STATIC
       vulkan/context.cpp
       vulkan/device.cpp
       vulkan/swapchain.cpp

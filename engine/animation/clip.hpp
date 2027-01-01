@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <glm/gtc/quaternion.hpp>
 #include <span>
 #include <string>
@@ -17,21 +16,30 @@ struct Node {
     std::string name;
     int parent{-1};
     Transform rest;
+    std::vector<float> weights; // Resolved node overrides or mesh defaults.
 };
-enum class Path { translation, rotation, scale };
+enum class Path { translation, rotation, scale, weights };
 enum class Interpolation { step, linear, cubicSpline };
 struct Channel {
-    unsigned node;
-    Path path;
-    Interpolation interpolation;
+    unsigned node{};
+    Path path{};
+    Interpolation interpolation{Interpolation::linear};
     std::vector<float> times;
     // File order XYZW. Cubic splines store incoming tangent, value, outgoing tangent.
     std::vector<glm::vec4> values;
+    unsigned weightCount{};
+    // Key-major; cubic keys have three consecutive blocks of weightCount floats.
+    std::vector<float> weights;
+};
+struct AnimationEvent {
+    float seconds{};
+    std::string name;
 };
 struct Clip {
     std::string name;
     float duration{};
     std::vector<Channel> channels;
+    std::vector<AnimationEvent> events;
 };
 struct Library {
     std::vector<Node> nodes;
@@ -41,14 +49,20 @@ struct Library {
     std::vector<Clip> clips;
 };
 
-// Animation-only GLB import. Mesh and skin are optional.
-Library loadLibrary(const std::filesystem::path& path);
-
-// Sample into a local pose initialized from the library's rest transforms.
-// Each channel holds its endpoint value outside its own time interval.
+// Sample into caller-initialized local data, holding channel endpoints.
+// The three-argument overload samples TRS only. For morph targets supply
+// pre-sized node-indexed weights, or evaluate a single weights channel.
 void sample(const Clip&, float seconds, std::span<Transform> pose);
+void sample(const Clip&, float seconds, std::span<Transform> pose,
+            std::span<std::vector<float>> weights);
+void sampleWeights(const Channel&, float seconds, std::span<float> output);
+
 namespace detail {
-// MotionBank establishes the remapped target range at bind time.
-void sampleBound(const Clip&, float seconds, std::span<Transform> pose);
+std::vector<unsigned> hierarchy(std::span<const Node>);
+void validateClip(const Clip&, std::span<const Node>);
+// Player and MotionBank establish the target range and key layout at bind time.
+void sampleBound(const Clip&, float seconds, std::span<Transform> pose,
+                 std::span<std::vector<float>> weights = {});
+Transform sampleNode(const Clip&, unsigned node, float seconds, Transform rest);
 }
 } // namespace omg::animation

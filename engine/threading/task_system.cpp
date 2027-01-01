@@ -17,6 +17,13 @@ TaskState Task::state() const {
     std::lock_guard lock(owner_->mutex);
     return result_->state;
 }
+bool Task::finished() const { return terminal(state()); }
+std::exception_ptr Task::error() const {
+    if (!owner_)
+        throw std::logic_error("empty task handle");
+    std::lock_guard lock(owner_->mutex);
+    return result_->error;
+}
 std::chrono::nanoseconds Task::executionTime() const {
     if (!owner_)
         throw std::logic_error("empty task handle");

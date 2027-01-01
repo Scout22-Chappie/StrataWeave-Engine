@@ -77,8 +77,9 @@ ComPtr<ID3D12PipelineState> Pipelines::create(PipelineKey k) {
                     : optical(k.pass) ? "bloom.frag"
                     : k.planetTone ? "planet_tone.frag"
                     : !opaque ? (k.walk ? "walk_tone.frag" : "tone.frag")
+                    : k.pbr ? (k.cutout || k.transition ? "pbr_mask.frag" : "pbr.frag")
                     : k.fringe ? "strand.frag" : k.cutout ? "mesh_cutout.frag"
-                    : k.interior ? (k.glass || k.transition ? "home_transition.frag" : "home.frag")
+                    : k.interior ? (k.blend || k.transition ? "home_transition.frag" : "home.frag")
                     : k.transition ? "transition.frag" : "mesh.frag");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
     p.pRootSignature = root.Get();
@@ -116,7 +117,7 @@ ComPtr<ID3D12PipelineState> Pipelines::create(PipelineKey k) {
     r.DepthBias = shadow ? 2 : 0;
     r.SlopeScaledDepthBias = shadow ? 2.5f : 0;
     p.DepthStencilState.DepthEnable = mesh;
-    p.DepthStencilState.DepthWriteMask = mesh && !k.glass && !k.fringe ? D3D12_DEPTH_WRITE_MASK_ALL
+    p.DepthStencilState.DepthWriteMask = mesh && !k.blend && !k.fringe ? D3D12_DEPTH_WRITE_MASK_ALL
                                                                      : D3D12_DEPTH_WRITE_MASK_ZERO;
     p.DepthStencilState.DepthFunc = k.reverse ? D3D12_COMPARISON_FUNC_GREATER : D3D12_COMPARISON_FUNC_LESS;
     p.DSVFormat = mesh ? depth : DXGI_FORMAT_UNKNOWN;
@@ -129,7 +130,7 @@ ComPtr<ID3D12PipelineState> Pipelines::create(PipelineKey k) {
     }
     auto &blend = p.BlendState.RenderTarget[0];
     blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    blend.BlendEnable = k.glass || k.overlay || k.fringe;
+    blend.BlendEnable = k.blend || k.overlay || k.fringe;
     blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
     blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     blend.BlendOp = D3D12_BLEND_OP_ADD;
@@ -144,12 +145,18 @@ ComPtr<ID3D12PipelineState> Pipelines::create(PipelineKey k) {
         p.BlendState.RenderTarget[2] = blend;
         p.BlendState.RenderTarget[2].BlendEnable = FALSE;
         if (k.weather) p.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;
+        if (k.pbr && k.blend) {
+            p.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+            p.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;
+        }
     }
     ComPtr<ID3D12PipelineState> state;
     check(device->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&state)), "graphics pipeline");
     return state;
 }
 ID3D12PipelineState *Pipelines::get(PipelineKey key) {
+    if (stageTwo(key.pass)) key.pass = PassId::HiZ0;
+    else if (key.pass >= PassId::Down0 && key.pass <= PassId::Up0) key.pass = PassId::Down0;
     auto &state = cache[key];
     if (!state) state = create(key);
     return state.Get();

@@ -1,6 +1,9 @@
 #include "engine/scene/scene.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
+#include <utility>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <stdexcept>
@@ -11,9 +14,77 @@ glm::mat4 relativeTo(glm::dmat4 world, glm::dvec3 origin) {
     world[3] -= glm::dvec4(origin, 0);
     return glm::mat4(world);
 }
+
+template <class V> bool finiteVector(const V &v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+void validateComponent(const Transform &v) {
+    const auto q = glm::dquat(v.rotation);
+    if (!finiteVector(v.position) || !finiteVector(v.scale) || !finiteVector(q) ||
+        !std::isfinite(q.w) || !(glm::dot(q, q) > 0))
+        throw std::invalid_argument("invalid transform");
+}
+void validateComponent(const SceneName &v) {
+    if (v.value.contains('\0'))
+        throw std::invalid_argument("invalid scene name");
+}
+void validateComponent(const Velocity &v) {
+    if (!finiteVector(v.metersPerSecond))
+        throw std::invalid_argument("invalid velocity");
+}
+void validateComponent(const Camera &v) {
+    if ((v.mode != Projection::Perspective && v.mode != Projection::Orthographic) ||
+        !std::isfinite(v.verticalFov) || !std::isfinite(v.orthographicHeight))
+        throw std::invalid_argument("invalid camera");
+    v.projection(1);
+}
+void validateComponent(const MeshRenderer &v) {
+    if (v.mesh.empty() || v.mesh.contains('\0') ||
+        std::ranges::any_of(v.materials, [](const auto &s) { return s.contains('\0'); }) ||
+        !std::ranges::all_of(v.weights, [](float w) { return std::isfinite(w); }))
+        throw std::invalid_argument("invalid mesh binding");
+}
+void validateComponent(const SkinnedMeshRenderer &v) {
+    if (v.skin.empty() || v.skin.contains('\0'))
+        throw std::invalid_argument("empty skin binding");
+}
+void validateComponent(const SceneLight &v) {
+    if (v.kind < SceneLight::Kind::directional || v.kind > SceneLight::Kind::spot ||
+        !finiteVector(v.color) || glm::any(glm::lessThan(v.color, glm::vec3(0))) ||
+        !std::isfinite(v.intensity) || !std::isfinite(v.range) || v.intensity < 0 || v.range < 0 ||
+        !(0 <= v.innerCone && v.innerCone < v.outerCone && v.outerCone <= glm::half_pi<float>()))
+        throw std::invalid_argument("invalid scene light");
+}
+void validateComponent(const SceneCollider &v) {
+    if (v.shape.empty() || v.shape.contains('\0'))
+        throw std::invalid_argument("empty collider binding");
+}
+void validateComponent(const SceneBody &v) {
+    if (v.motion < SceneBody::Motion::fixed || v.motion > SceneBody::Motion::dynamic ||
+        !std::isfinite(v.mass) || v.mass < 0 || (v.motion == SceneBody::Motion::dynamic && v.mass == 0))
+        throw std::invalid_argument("invalid scene body");
+}
+void validateComponent(const SceneAnimation &v) {
+    if (v.clip.empty() || v.clip.contains('\0') || !std::isfinite(v.seconds) || !std::isfinite(v.speed))
+        throw std::invalid_argument("invalid animation binding");
+}
+
+template <class Node, class F> void components(Node &node, F &&visit) {
+    visit(node.name);
+    visit(node.velocity);
+    visit(node.camera);
+    visit(node.mesh);
+    visit(node.skin);
+    visit(node.light);
+    visit(node.collider);
+    visit(node.body);
+    visit(node.animation);
+}
 } // namespace
 
 glm::dmat4 Transform::localMatrix() const {
+    validateComponent(*this);
     const auto translation = glm::translate(glm::dmat4(1), position);
     return glm::scale(translation * glm::mat4_cast(glm::normalize(glm::dquat(rotation))), glm::dvec3(scale));
 }
@@ -61,6 +132,10 @@ Entity Scene::createCamera(glm::dvec3 eye, glm::dvec3 target) {
 }
 
 Transform &Scene::transform(Entity entity) {
+    return const_cast<Transform &>(std::as_const(*this).transform(entity));
+}
+
+const Transform &Scene::transform(Entity entity) const {
     auto *value = registry_.get<Transform>(entity);
     if (!value)
         throw std::out_of_range("missing transform");
@@ -82,7 +157,7 @@ Scene::Node &Scene::node(Entity entity) const {
 
 Entity Scene::parent(Entity child) const {
     auto &entry = node(child);
-    if (entry.parent != Entity{} && !registry_.alive(entry.parent)) {
+    if (entry.parent != Entity{} && !registry_.get<Transform>(entry.parent)) {
         entry.parent = {};
         entry.dirty = true;
     }
@@ -130,6 +205,182 @@ const Scene::Node &Scene::resolve(Entity entity) const {
     return *ancestor;
 }
 
+glm::dmat4 Scene::worldMatrix64(Entity entity) const {
+    return resolve(entity).world;
+}
+
+void Scene::setWorldPosition(Entity entity, glm::dvec3 position) {
+    const auto ancestor = parent(entity);
+    if (ancestor != Entity{}) {
+        const auto &world = resolve(ancestor).world;
+        const glm::dmat3 linear(world);
+        if (glm::determinant(linear) == 0)
+            throw std::invalid_argument("singular parent transform");
+        position = glm::inverse(linear) * (position - glm::dvec3(world[3]));
+    }
+    if (!finiteVector(position))
+        throw std::invalid_argument("invalid world position");
+    transform(entity).position = position;
+}
+
+std::vector<Entity> Scene::children(Entity owner) const {
+    if (owner != Entity{} && !registry_.alive(owner))
+        throw std::out_of_range("expired parent");
+    std::vector<Entity> result;
+    registry_.each<>([&](Entity e) {
+        if (parent(e) == owner)
+            result.push_back(e);
+    });
+    return result;
+}
+
+std::vector<Entity> Scene::subtree(Entity root) const {
+    if (root == Entity{}) {
+        std::vector<Entity> all;
+        registry_.each<>([&](Entity e) { all.push_back(e); });
+        return all;
+    }
+    if (!registry_.alive(root))
+        throw std::out_of_range("expired subtree root");
+
+    // Structural edits can also come through entities(). Build a temporary
+    // adjacency list from live handles, not a second persistent hierarchy.
+    struct Links { Entity first, next; };
+    std::vector<Links> links;
+    registry_.each<>([&](Entity e) {
+        const Entity p = parent(e);
+        if (links.size() <= e.slot)
+            links.resize(std::size_t(e.slot) + 1);
+        if (p != Entity{}) {
+            if (links.size() <= p.slot)
+                links.resize(std::size_t(p.slot) + 1);
+            links[e.slot].next = std::exchange(links[p.slot].first, e);
+        }
+    });
+    std::vector<Entity> result{root};
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto start = result.size();
+        for (auto e = links[result[i].slot].first; e != Entity{}; e = links[e.slot].next)
+            result.push_back(e);
+        std::reverse(result.begin() + start, result.end());
+    }
+    return result;
+}
+
+bool Scene::destroyTree(Entity root) {
+    if (!registry_.alive(root))
+        return false;
+    const auto entities = subtree(root);
+    for (auto it = entities.rbegin(); it != entities.rend(); ++it)
+        registry_.destroy(*it);
+    return true;
+}
+
+ScenePrefab Scene::capture(Entity root) const {
+    const auto entities = subtree(root);
+    ScenePrefab result;
+    result.nodes.resize(entities.size());
+    std::vector<std::size_t> index;
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        const auto slot = entities[i].slot;
+        if (slot >= index.size())
+            index.resize(std::size_t(slot) + 1);
+        index[slot] = i;
+    }
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        const Entity e = entities[i];
+        auto &out = result.nodes[i];
+        out.transform = transform(e);
+        if (auto p = parent(e); e != root && p != Entity{})
+            out.parent = index[p.slot];
+        components(out, [&]<class C>(std::optional<C> &component) {
+            if (auto *value = registry_.get<C>(e))
+                component = *value;
+        });
+    }
+    return result;
+}
+
+void ScenePrefab::validate() const {
+    // Parents need not precede children (e.g. recycled slots). Check each
+    // edge once without using the C++ stack, even for deeply nested files.
+    enum class Mark : unsigned char { unseen, active, done };
+    std::vector<Mark> marks(nodes.size());
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const auto &n = nodes[i];
+        validateComponent(n.transform);
+        components(n, [](const auto &v) {
+            if (v)
+                validateComponent(*v);
+        });
+        if (n.skin && !n.mesh)
+            throw std::invalid_argument("skin requires a mesh");
+        std::optional<std::size_t> cursor = i;
+        while (cursor) {
+            if (*cursor >= nodes.size())
+                throw std::out_of_range("invalid prefab parent");
+            auto &mark = marks[*cursor];
+            if (mark == Mark::done)
+                break;
+            if (mark == Mark::active)
+                throw std::invalid_argument("prefab hierarchy cycle");
+            mark = Mark::active;
+            cursor = nodes[*cursor].parent;
+        }
+        for (cursor = i; cursor && marks[*cursor] == Mark::active; cursor = nodes[*cursor].parent)
+            marks[*cursor] = Mark::done;
+    }
+}
+
+std::vector<Entity> Scene::instantiate(const ScenePrefab &prefab, Entity owner,
+                                       std::span<const PrefabOverride> overrides) {
+    if (owner != Entity{})
+        transform(owner);
+    prefab.validate();
+    std::vector<Entity> instance;
+    instance.reserve(prefab.nodes.size());
+    try {
+        for (const auto &src : prefab.nodes) {
+            const auto e = create(src.transform);
+            instance.push_back(e);
+            components(src, [&]<class C>(const std::optional<C> &value) {
+                if (value)
+                    registry_.add<C>(e, *value);
+            });
+        }
+        for (std::size_t i = 0; i < instance.size(); ++i) {
+            const auto p = prefab.nodes[i].parent;
+            node(instance[i]).parent = p ? instance[*p] : owner;
+        }
+        for (const auto &patch : overrides) {
+            const auto e = instance.at(patch.node);
+            std::visit([&]<class C>(const C &value) {
+                if constexpr (std::is_same_v<C, MaterialOverride>) {
+                    auto *mesh = registry_.get<MeshRenderer>(e);
+                    if (!mesh)
+                        throw std::invalid_argument("material requires a mesh");
+                    if (value.material.contains('\0'))
+                        throw std::invalid_argument("invalid material key");
+                    mesh->materials.at(value.slot) = value.material;
+                } else {
+                    validateComponent(value);
+                    registry_.add<C>(e, value);
+                }
+            }, patch.value);
+        }
+        for (const auto &patch : overrides) {
+            const auto e = instance[patch.node];
+            if (registry_.has<SkinnedMeshRenderer>(e) && !registry_.has<MeshRenderer>(e))
+                throw std::invalid_argument("skin requires a mesh");
+        }
+    } catch (...) {
+        for (auto e : instance)
+            registry_.destroy(e);
+        throw;
+    }
+    return instance;
+}
+
 glm::mat4 Scene::worldMatrix(Entity entity, glm::dvec3 origin) const {
     return relativeTo(resolve(entity).world, origin);
 }
@@ -154,6 +405,10 @@ void Scene::step(double seconds) {
         throw std::invalid_argument("invalid timestep");
     registry_.each<Transform, Velocity>([seconds](Entity, Transform &t, const Velocity &velocity) {
         t.position += velocity.metersPerSecond * seconds;
+    });
+    registry_.each<SceneAnimation>([seconds](Entity, SceneAnimation &animation) {
+        if (animation.playing)
+            animation.seconds += animation.speed * seconds;
     });
 }
 

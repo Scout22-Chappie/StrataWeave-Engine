@@ -24,6 +24,11 @@ struct TextureImage {
 
     std::uint64_t uiRevision{}; // 0 = static, otherwise monotonically increasing
     std::vector<UiDirtyRect> uiDirty{};
+    enum class Wrap { Inherit, Repeat, Clamp, Mirror };
+    Wrap wrapU{}, wrapV{};
+    Wrap address(Wrap axis) const {
+        return axis == Wrap::Inherit ? (clamp ? Wrap::Clamp : Wrap::Repeat) : axis;
+    }
 
     // Combine overlapping dirty rectangles for a single ordered GPU copy.
     // First use or a missed revision requires the entire current image.
@@ -50,6 +55,12 @@ struct TextureImage {
         if (!pixels || pixels > std::numeric_limits<std::size_t>::max() / stride ||
             rgba.empty() == rgba32f.empty() || bytes().size() != pixels * stride)
             throw std::invalid_argument("invalid RGBA texture storage or dimensions");
+        if (uiRevision && (floating() || srgb || address(wrapU) != Wrap::Clamp || address(wrapV) != Wrap::Clamp))
+            throw std::invalid_argument("dynamic UI requires a clamped BGRA8 sheet");
+        for (auto r : uiDirty)
+            if (!r.width || !r.height || r.x >= width || r.y >= height ||
+                r.width > width - r.x || r.height > height - r.y)
+                throw std::invalid_argument("dirty rectangle outside texture");
     }
 };
 } // namespace omg

@@ -171,7 +171,7 @@ struct Device::State {
         if (!SDL_GetWindowSizeInPixels(window, &w, &h)) throw std::runtime_error(SDL_GetError());
         if (!w || !h) return false;
         for (auto &output : outputs) output = {};
-        targets.create(device.Get(), w, h, frame);
+        targets.create(device.Get(), w, h);
         if (offscreen) {
             D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(w), UINT(h), 1, 1,
                                      display, {1,0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};

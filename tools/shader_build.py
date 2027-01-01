@@ -20,6 +20,8 @@ CONTRACT = {
     "transition.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
     "mesh.vert": ([3, 3, 3, 2, 2, 4, 4, 4, 4, 4], VARYINGS, [0], True),
     "mesh.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
+    "pbr.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
+    "pbr_mask.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
     "home.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
     "home_transition.frag": (VARYINGS, [4, 4, 4], [0, 1, 2, 3, 7], True),
     "overlay.vert": ([], [], [], True),
@@ -65,7 +67,7 @@ def reflect(name, assembly):
     if name.endswith(".frag"):
         cutout = "OpTerminateInvocation" in assembly or "OpKill" in assembly
         masked = {"transition.frag", "home_transition.frag", "coverage.frag",
-                  "mesh_cutout.frag", "shadow_cutout.frag"}
+                  "mesh_cutout.frag", "shadow_cutout.frag", "pbr_mask.frag"}
         require(cutout == (name in masked), "unexpected coverage path")
 
     def vector(t):
@@ -165,66 +167,118 @@ def reflect(name, assembly):
     return {**io, "bindings": sorted(bindings), "push": push}
 
 
-def build(output, compiler, validator, disassembler, radius, *sources):
-    out = Path(output)
-    cache = out.parent / "shader-cache"
-    cache.mkdir(exist_ok=True)
-    out.mkdir(exist_ok=True)
-    target = "--target-env=vulkan1.3"
-    version = subprocess.check_output([compiler, "--version"], text=True).strip()
-    manifest = {"abi": 25, "compiler": version, "target": target, "modules": {}}
-    with TemporaryDirectory(dir=out) as temp:
-        transitions = {"transition.frag": "material/mesh.frag",
-                       "home_transition.frag": "material/home.frag"}
-        cutouts = {"mesh_cutout.frag": "material/mesh.frag",
-                   "shadow_cutout.vert": "shadow/shadow.vert"}
-        for source in (*sources, "planet_tone.frag", *transitions, *cutouts, *SKINNED):
-            name = Path(source).name
-            flags = [target, "-I."]
-            if name == "planet_tone.frag":
-                source = "postprocess/tone.frag"
-                flags.append("-DOMG_PLANET")
-            if name in SKINNED:
-                source = SKINNED[name]
-                flags.append("-DOMG_SKIN")
-                if name == "shadow_cutout_skin.vert":
-                    flags.append("-DOMG_ALPHA_CUTOUT")
-            elif name in transitions:
-                # Keep discard out of the full-coverage pipeline for early Z.
-                source = transitions[name]
-                flags.append("-DOMG_TRANSITION")
-            elif name in cutouts:
-                source = cutouts[name]
-                flags.append("-DOMG_ALPHA_CUTOUT")
-            if source in transitions.values():
-                flags.append(f"-DPCF_RADIUS={radius}")
-            expanded = subprocess.check_output([compiler, *flags, "-E", source])
-            key = sha256(json.dumps([manifest["abi"], version, source, flags]).encode() + expanded).hexdigest()
-            cached = cache / (key + ".spv")
-            staged = Path(temp) / (name + ".spv")
-            if cached.exists():
-                staged.write_bytes(cached.read_bytes())
-            else:
-                stage = "-fshader-stage=" + Path(source).suffix[1:]
-                subprocess.run([compiler, target, stage, "-", "-o", staged], input=expanded, check=True)
-            subprocess.run([validator, "--target-env", "vulkan1.3", staged], check=True)
-            assembly = subprocess.check_output([disassembler, "--raw-id", staged], text=True)
-            manifest["modules"][name] = dict(reflect(name, assembly), key=key, flags=flags,
-                                             sha256=sha256(staged.read_bytes()).hexdigest())
-            if not cached.exists():
-                pending = Path(temp) / "cache.tmp"
-                pending.write_bytes(staged.read_bytes())
-                pending.replace(cached)
+ABI = 26
+TARGET = "--target-env=vulkan1.3"
+WORLD = {"mesh.frag", "mesh_cutout.frag", "transition.frag", "home.frag",
+         "home_transition.frag", "walk_tone.frag"}
+VARIANTS = {
+    "planet_tone.frag": ("postprocess/tone.frag", "OMG_PLANET"),
+    "transition.frag": ("material/mesh.frag", "OMG_TRANSITION"),
+    "home_transition.frag": ("material/home.frag", "OMG_TRANSITION"),
+    "mesh_cutout.frag": ("material/mesh.frag", "OMG_ALPHA_CUTOUT"),
+    "pbr_mask.frag": ("material/pbr.frag", "OMG_ALPHA_CUTOUT"),
+    "shadow_cutout.vert": ("shadow/shadow.vert", "OMG_ALPHA_CUTOUT"),
+    **{name: (source, "OMG_SKIN") for name, source in SKINNED.items()},
+}
 
-        # Publish only after every module passes. Runtime watches the manifest.
-        if set(manifest["modules"]) != CONTRACT.keys():
-            raise ValueError("incomplete shader generation")
+
+def modules(profile):
+    if profile not in ("core", "world"):
+        raise ValueError("unknown shader profile")
+    return sorted(CONTRACT.keys() - (WORLD if profile == "core" else set()))
+
+
+def compile_module(directory, compiler, validator, disassembler, profile, radius, name):
+    """One command per variant. glslc resolves includes with this variant's defines."""
+    out = Path(directory)
+    out.mkdir(exist_ok=True, parents=True)
+    if name in VARIANTS:
+        source, define = VARIANTS[name]
+        defines = [define]
+    else:
+        # A generated module name must identify exactly one source.
+        source_path, = Path(".").glob("*/" + name)
+        source = source_path.as_posix()
+        defines = []
+    if name == "shadow_cutout_skin.vert":
+        defines.append("OMG_ALPHA_CUTOUT")
+    if source in ("material/pbr.frag", "material/mesh.frag", "material/home.frag"):
+        defines.append("PCF_RADIUS=" + radius)
+    if profile == "core":
+        defines.append("SW_CORE_ONLY")
+    flags = [TARGET, "-I.", *("-D" + d for d in defines)]
+    version = subprocess.check_output([compiler, "--version"], text=True).strip()
+    expanded = subprocess.check_output([compiler, *flags, "-E", source])
+    key = sha256(json.dumps([ABI, version, source, flags]).encode() + expanded).hexdigest()
+    cached = out.parent / (key + ".spv")
+    target = out / (name + ".spv")
+    # Some glslc versions send -M output to stdout even with -MF. Resolve
+    # project-relative inputs here, before CMake interprets the depfile
+    # relative to the build tree. Checkout prefixes may contain spaces.
+    deps = subprocess.check_output([compiler, *flags, "-M", "-MT", "module", source], text=True)
+    label, separator, files = deps.partition(":")
+    if label != "module" or not separator or not files.strip():
+        raise ValueError(f"{source}: missing shader dependency rule")
+    def escaped(path):
+        return path.resolve().as_posix().replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
+    inputs = (escaped(Path(f)) for f in files.replace("\\\n", " ").split())
+    (out / (name + ".d")).write_text(f"{escaped(target)}: {' '.join(inputs)}\n", encoding="utf8")
+    with TemporaryDirectory(dir=out) as temp:
+        staged = Path(temp) / target.name
+        if cached.exists():
+            staged.write_bytes(cached.read_bytes())
+        else:
+            stage = "-fshader-stage=" + Path(source).suffix[1:]
+            subprocess.run([compiler, TARGET, stage, "-", "-o", staged], input=expanded, check=True)
+        subprocess.run([validator, "--target-env", "vulkan1.3", staged], check=True)
+        assembly = subprocess.check_output([disassembler, "--raw-id", staged], text=True)
+        data = staged.read_bytes()
+        metadata = dict(reflect(name, assembly), key=key, flags=flags, source=source,
+                        compiler=version, sha256=sha256(data).hexdigest())
+        if not cached.exists():
+            pending = Path(temp) / "cache.tmp"
+            pending.write_bytes(data)
+            pending.replace(cached)
+        staged.replace(target)
+        (out / (name + ".json")).write_text(json.dumps(metadata))
+
+
+def publish(directory, output, profile):
+    """Publish one complete, validated generation. Runtime watches the manifest."""
+    stage, out = Path(directory), Path(output)
+    out.mkdir(exist_ok=True, parents=True)
+    manifest = {"abi": ABI, "target": TARGET, "profile": profile, "modules": {}}
+    with TemporaryDirectory(dir=out) as temp:
+        for name in modules(profile):
+            info = json.loads((stage / (name + ".json")).read_text())
+            version = info.pop("compiler")
+            if version != manifest.setdefault("compiler", version):
+                raise ValueError("inconsistent shader compiler versions")
+            file = name + ".spv"
+            data = (stage / file).read_bytes()
+            if sha256(data).hexdigest() != info["sha256"]:
+                raise ValueError(f"{name}: staged SPIR-V does not match reflection")
+            manifest["modules"][name] = info
+            (Path(temp) / file).write_bytes(data)
         for path in Path(temp).iterdir():
             path.replace(out / path.name)
         marker = Path(temp) / "manifest.json"
         marker.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         marker.replace(out / marker.name)
+    if profile == "core":
+        for name in WORLD:
+            for suffix in (".spv", ".dxil"):
+                (out / (name + suffix)).unlink(missing_ok=True)
+        (out / "strand.frag.dxil").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    build(*sys.argv[1:])
+    action, *args = sys.argv[1:]
+    if action == "list":
+        print(";".join(modules(*args)))
+    elif action == "compile":
+        compile_module(*args)
+    elif action == "publish":
+        publish(*args)
+    else:
+        raise ValueError("unknown shader build action")

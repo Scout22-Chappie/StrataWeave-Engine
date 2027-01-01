@@ -82,11 +82,11 @@ template<class T> T little(const std::uint8_t* p) {
     if constexpr (std::endian::native == std::endian::big) return std::byteswap(value);
     return value;
 }
-inline std::vector<std::uint8_t> readFile(const std::filesystem::path& path) {
+inline std::vector<std::uint8_t> readFile(const std::filesystem::path& path, std::streamoff minimum = 28) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) fail("cannot open file");
     auto size = file.tellg();
-    require(size >= 28 && size <= 128 * 1024 * 1024, "invalid or oversized file");
+    require(size >= minimum && size <= 128 * 1024 * 1024, "invalid or oversized file");
     std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
     if (!file.seekg(0).read(reinterpret_cast<char*>(data.data()), size)) fail("read failed");
     return data;
@@ -155,18 +155,21 @@ struct Accessors {
     Bytes bin;
     // Aggregate limits include repeated references to the same accessor.
     std::size_t remaining = 384u << 20;
+    std::span<const Bytes> buffers{};
     void charge(std::size_t count, std::size_t size) {
         require(count <= remaining / size, "decoded GLB exceeds budget");
         remaining -= count * size;
     }
     View view(Json ref) const {
         auto obj = item(field(root, "bufferViews"), number(ref));
-        require(!number(field(obj, "buffer")), "expected embedded buffer");
+        auto index = number(field(obj, "buffer"));
+        require(buffers.empty() ? index == 0 : index < buffers.size(), "invalid buffer index");
+        auto bytes = buffers.empty() ? bin : buffers[index];
         auto offset = integer(obj, "byteOffset"), size = number(field(obj, "byteLength"));
-        require(size && offset <= bin.size() && size <= bin.size() - offset, "bufferView outside BIN");
+        require(size && offset <= bytes.size() && size <= bytes.size() - offset, "bufferView outside buffer");
         auto stride = integer(obj, "byteStride");
         require(!stride || (!(stride % 4) && stride <= 252), "invalid byteStride");
-        return {bin.subspan(offset, size), stride, offset};
+        return {bytes.subspan(offset, size), stride, offset};
     }
     Stream stream(Json obj, unsigned count, unsigned components, unsigned type, bool packed) const {
         auto data = view(field(obj, "bufferView"));
@@ -183,7 +186,9 @@ struct Accessors {
     Json accessor(Json ref) const { return item(field(root, "accessors"), number(ref)); }
     unsigned layout(Json obj, unsigned count, unsigned components, Encoding encoding) const {
         constexpr std::string_view shapes[]{"", "SCALAR", "VEC2", "VEC3", "VEC4"};
-        require(number(field(obj, "count")) == count && stringValue(field(obj, "type")) == shapes[components],
+        require(count && number(field(obj, "count")) == count &&
+                (components == 16 ? stringValue(field(obj, "type")) == "MAT4" :
+                 components <= 4 && stringValue(field(obj, "type")) == shapes[components]),
                 "wrong accessor count or shape");
         unsigned type = number(field(obj, "componentType"));
         bool normalized = false;

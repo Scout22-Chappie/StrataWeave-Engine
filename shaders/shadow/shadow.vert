@@ -2,7 +2,9 @@
 #include "common/scene.glsl"
 #include "common/draw.glsl"
 #include "common/skinning.glsl"
+#ifndef SW_CORE_ONLY
 #include "material/wind.glsl"
+#endif
 
 layout(location = 0) in vec3 position;
 layout(location = 3) in vec2 legacyMetalRough;
@@ -18,7 +20,7 @@ layout(location = 1) out vec3 texCoord;
 #endif
 void main() {
 #ifdef OMG_ALPHA_CUTOUT
-    texCoord = vec3(uv,groomCard(legacyMetalRough) ? groomOpacity(legacyMetalRough.x) : 1.);
+    texCoord = vec3(uv,!pbrMaterial() && groomCard(legacyMetalRough) ? groomOpacity(legacyMetalRough.x) : 1.);
 #endif
     mat4 model = gl_InstanceIndex == 0 ? drawData.model : drawData.model * mat4(instance0, instance1, instance2, instance3);
 #ifdef OMG_SKIN
@@ -28,7 +30,9 @@ void main() {
     vec3 local = position;
 #endif
     vec4 relative = model * vec4(local, 1);
-    relative.xyz += plantMotion(model,local,legacyMetalRough);
+#ifndef SW_CORE_ONLY
+    if (!pbrMaterial()) relative.xyz += plantMotion(model,local,legacyMetalRough);
+#endif
     world = relative.xyz;
     gl_Position = scene.lightVP * relative;
 }

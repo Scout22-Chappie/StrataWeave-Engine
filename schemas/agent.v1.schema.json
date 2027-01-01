@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:strataweave:agent:v1",
+  "title": "StrataWeave local agent v1: one NDJSON request or response",
+  "oneOf": [{"$ref":"#/$defs/request"}, {"$ref":"#/$defs/success"}, {"$ref":"#/$defs/error"}],
+  "$defs": {
+    "uint": {"type":"integer","minimum":0,"maximum":4294967295},
+    "id": {"type":"integer","minimum":1,"maximum":4294967295},
+    "count": {"type":"integer","minimum":0},
+    "nonnegative": {"type":"number","minimum":0},
+    "positive": {"type":"number","exclusiveMinimum":0},
+    "unit": {"type":"number","minimum":0,"maximum":1},
+    "name": {"type":"string","minLength":1,"maxLength":1024},
+    "asset": {"$ref":"#/$defs/name","pattern":"\\.(glb|gltf|swasset\\.json)$"},
+    "scenePath": {"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"$ref":"#/$defs/name","pattern":"\\.swscene\\.json$"}}},
+    "png": {"$ref":"#/$defs/name","pattern":"\\.png$"},
+    "empty": {"type":"object","maxProperties":0},
+    "xyz": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+    "quat": {"description":"Normalized XYZW","type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}},
+    "transform": {
+      "type":"object","additionalProperties":false,"minProperties":1,
+      "properties":{"position":{"$ref":"#/$defs/xyz"},"rotation":{"$ref":"#/$defs/quat"},"scale":{"$ref":"#/$defs/xyz","items":{"not":{"const":0}}}}
+    },
+    "pose": {"$ref":"#/$defs/transform","required":["position","rotation","scale"]},
+    "camera": {
+      "type":"object","additionalProperties":false,"required":["position"],
+      "properties":{"position":{"$ref":"#/$defs/xyz"},"rotation":{"$ref":"#/$defs/quat"},"yfov":{"$ref":"#/$defs/positive","exclusiveMaximum":3.141592653589793},"near":{"$ref":"#/$defs/positive"},"far":{"$ref":"#/$defs/positive"}}
+    },
+    "lens": {"$ref":"#/$defs/camera","required":["position","rotation","yfov","near","far"]},
+    "light": {
+      "type":"object","additionalProperties":false,"required":["type"],
+      "properties":{"type":{"enum":["point","directional","spot"]},"color":{"$ref":"#/$defs/xyz","items":{"$ref":"#/$defs/unit"}},"intensity":{"$ref":"#/$defs/nonnegative"}}
+    },
+    "material": {
+      "type":"object","additionalProperties":false,"required":["base_color"],
+      "properties":{"base_color":{"type":"array","minItems":4,"maxItems":4,"items":{"$ref":"#/$defs/unit"}},"metallic":{"$ref":"#/$defs/unit"},"roughness":{"$ref":"#/$defs/unit"}}
+    },
+    "body": {
+      "type":"object","additionalProperties":false,"oneOf":[{"required":["radius"]},{"required":["half_extents"]}],
+      "properties":{
+        "radius":{"$ref":"#/$defs/positive"},"half_extents":{"$ref":"#/$defs/xyz","items":{"$ref":"#/$defs/positive"}},
+        "motion":{"enum":["dynamic","fixed","kinematic"]},"density":{"$ref":"#/$defs/positive"},"velocity":{"$ref":"#/$defs/xyz"},"spin":{"$ref":"#/$defs/xyz"}
+      }
+    },
+    "component": {
+      "type":"object","required":["entity","component","data"],"additionalProperties":false,
+      "properties":{"entity":{"$ref":"#/$defs/id"},"component":{},"data":{}},
+      "oneOf":[
+        {"properties":{"component":{"const":"light"},"data":{"$ref":"#/$defs/light"}}},
+        {"properties":{"component":{"const":"material"},"data":{"$ref":"#/$defs/material"}}},
+        {"properties":{"component":{"const":"rigid_body"},"data":{"$ref":"#/$defs/body"}}}
+      ]
+    },
+    "entityId": {"type":"object","required":["entity"],"additionalProperties":false,"properties":{"entity":{"$ref":"#/$defs/id"}}},
+    "entity": {
+      "type":"object","required":["entity","transform"],"additionalProperties":false,
+      "dependentRequired":{"material":["asset"],"animation":["asset"]},
+      "properties":{
+        "entity":{"$ref":"#/$defs/id"},"name":{"$ref":"#/$defs/name"},"transform":{"$ref":"#/$defs/pose"},"asset":{"$ref":"#/$defs/asset"},
+        "light":{"$ref":"#/$defs/light","required":["type","color","intensity"]},"material":{"$ref":"#/$defs/material","required":["base_color","metallic","roughness"]},
+        "rigid_body":{"$ref":"#/$defs/body","required":["motion","density","velocity","spin"]},
+        "animation":{"type":"object","required":["clip","time","loop"],"additionalProperties":false,"properties":{"clip":{"$ref":"#/$defs/uint"},"time":{"$ref":"#/$defs/nonnegative"},"loop":{"type":"boolean"}}}
+      }
+    },
+    "entities": {"type":"array","maxItems":4096,"items":{"$ref":"#/$defs/entity"}},
+    "scene": {
+      "type":"object","additionalProperties":false,"required":["schema_version","ticks","paused","next_id","gravity","entities"],
+      "properties":{
+        "schema_version":{"const":"strataweave.agent.scene.v1"},"ticks":{"$ref":"#/$defs/uint"},"paused":{"type":"boolean"},"next_id":{"$ref":"#/$defs/id"},
+        "gravity":{"$ref":"#/$defs/xyz"},"entities":{"$ref":"#/$defs/entities"},"camera":{"$ref":"#/$defs/lens"}
+      }
+    },
+    "clock": {"type":"object","additionalProperties":false,"required":["ticks","paused"],"properties":{"ticks":{"$ref":"#/$defs/uint"},"paused":{"type":"boolean"}}},
+    "physics": {
+      "type":"object","additionalProperties":false,"required":["ticks","paused","bodies","contacts","gravity","fixed_delta"],
+      "properties":{"ticks":{"$ref":"#/$defs/uint"},"paused":{"type":"boolean"},"gravity":{"$ref":"#/$defs/xyz"},"fixed_delta":{"$ref":"#/$defs/positive"},"contacts":{"$ref":"#/$defs/count"},
+        "bodies":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/entity","required":["rigid_body"]}}
+      }
+    },
+    "prefab": {
+      "type":"object","additionalProperties":false,"required":["asset","nodes","meshes","clips","report"],
+      "properties":{
+        "asset":{"$ref":"#/$defs/asset"},"nodes":{"$ref":"#/$defs/count"},"meshes":{"$ref":"#/$defs/count"},
+        "clips":{"type":"array","items":{"type":"object","required":["name","duration"],"additionalProperties":false,"properties":{"name":{"type":"string"},"duration":{"$ref":"#/$defs/nonnegative"}}}},
+        "report":{"type":"array","items":{"type":"object","required":["feature","status","detail"],"additionalProperties":false,"properties":{"feature":{"type":"string"},"status":{"type":"string"},"detail":{"type":"string"}}}}
+      }
+    },
+    "ray": {"type":"object","additionalProperties":false,"required":["origin","direction","max_distance"],"properties":{"origin":{"$ref":"#/$defs/xyz"},"direction":{"$ref":"#/$defs/xyz"},"max_distance":{"$ref":"#/$defs/positive"}}},
+    "hit": {
+      "type":"object","additionalProperties":false,"required":["hit"],
+      "properties":{"hit":{"type":"boolean"},"entity":{"$ref":"#/$defs/id"},"point":{"$ref":"#/$defs/xyz"},"normal":{"$ref":"#/$defs/xyz"},"distance":{"$ref":"#/$defs/nonnegative"}},
+      "if":{"properties":{"hit":{"const":true}}},"then":{"required":["entity","point","normal","distance"]},"else":{"maxProperties":1}
+    },
+    "dimension": {"type":"integer","minimum":1,"maximum":4096},
+    "capture": {"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"$ref":"#/$defs/png"},"width":{"$ref":"#/$defs/dimension"},"height":{"$ref":"#/$defs/dimension"}}},
+    "image": {"type":"object","additionalProperties":false,"required":["path","width","height","pass"],"properties":{"path":{"$ref":"#/$defs/png"},"width":{"$ref":"#/$defs/dimension"},"height":{"$ref":"#/$defs/dimension"},"pass":{"enum":["frame","depth","normal","object_id"]}}},
+    "performance": {
+      "type":"object","additionalProperties":false,"required":["assets","load_ms","steps","step_ms","captures","capture_ms"],
+      "properties":{"assets":{"$ref":"#/$defs/count"},"load_ms":{"$ref":"#/$defs/nonnegative"},"steps":{"$ref":"#/$defs/count"},"step_ms":{"$ref":"#/$defs/nonnegative"},"captures":{"$ref":"#/$defs/count"},"capture_ms":{"$ref":"#/$defs/nonnegative"}}
+    },
+    "validation": {
+      "type":"object","required":["valid","instances"],"additionalProperties":false,
+      "properties":{"valid":{"const":true},"instances":{"type":"array","items":{
+        "type":"object","required":["entity","object_id","min","max","origin"],"additionalProperties":false,
+        "properties":{"entity":{"$ref":"#/$defs/id"},"object_id":{"$ref":"#/$defs/id"},"min":{"$ref":"#/$defs/xyz"},"max":{"$ref":"#/$defs/xyz"},"origin":{"$ref":"#/$defs/xyz"}}
+      }}}
+    },
+    "capabilities": {
+      "type":"object","additionalProperties":false,"required":["protocol","methods","fixed_delta","max_entities","max_bodies","renderer"],
+      "properties":{"protocol":{"const":"strataweave.agent.v1"},"methods":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"fixed_delta":{"$ref":"#/$defs/positive"},"max_entities":{"$ref":"#/$defs/id"},"max_bodies":{"$ref":"#/$defs/id"},"renderer":{"const":"cpu_preview"}}
+    },
+    "request": {
+      "type":"object","required":["id","method","params"],"additionalProperties":false,
+      "properties":{"id":{"$ref":"#/$defs/uint"},"method":{"type":"string"},"params":{"type":"object"}},
+      "oneOf":[
+        {"properties":{"method":{"const":"create_scene"},"params":{"additionalProperties":false,"properties":{"gravity":{"$ref":"#/$defs/xyz"}}}}},
+        {"properties":{"method":{"enum":["load_scene","save_scene"]},"params":{"$ref":"#/$defs/scenePath"}}},
+        {"properties":{"method":{"enum":["inspect_scene","list_entities","inspect_physics","query_performance","validate_scene","list_capabilities"]},"params":{"$ref":"#/$defs/empty"}}},
+        {"properties":{"method":{"const":"create_entity"},"params":{"additionalProperties":false,"properties":{"name":{"$ref":"#/$defs/name"},"transform":{"$ref":"#/$defs/transform"}}}}},
+        {"properties":{"method":{"const":"destroy_entity"},"params":{"$ref":"#/$defs/entityId"}}},
+        {"properties":{"method":{"enum":["add_component","update_component"]},"params":{"$ref":"#/$defs/component"}}},
+        {"properties":{"method":{"const":"set_transform"},"params":{"additionalProperties":false,"required":["entity","transform"],"properties":{"entity":{"$ref":"#/$defs/id"},"transform":{"$ref":"#/$defs/transform"}}}}},
+        {"properties":{"method":{"const":"load_asset"},"params":{"additionalProperties":false,"required":["path"],"properties":{"path":{"$ref":"#/$defs/asset"}}}}},
+        {"properties":{"method":{"const":"instantiate_prefab"},"params":{"additionalProperties":false,"required":["asset"],"properties":{"name":{"$ref":"#/$defs/name"},"transform":{"$ref":"#/$defs/transform"},"asset":{"$ref":"#/$defs/asset"}}}}},
+        {"properties":{"method":{"const":"set_material"},"params":{"additionalProperties":false,"required":["entity","material"],"properties":{"entity":{"$ref":"#/$defs/id"},"material":{"$ref":"#/$defs/material"}}}}},
+        {"properties":{"method":{"const":"create_light"},"params":{"additionalProperties":false,"required":["light"],"properties":{"name":{"$ref":"#/$defs/name"},"transform":{"$ref":"#/$defs/transform"},"light":{"$ref":"#/$defs/light"}}}}},
+        {"properties":{"method":{"const":"set_camera"},"params":{"$ref":"#/$defs/camera"}}},
+        {"properties":{"method":{"const":"play_animation"},"params":{"additionalProperties":false,"required":["entity","clip"],"properties":{"entity":{"$ref":"#/$defs/id"},"clip":{"$ref":"#/$defs/uint"},"time":{"$ref":"#/$defs/nonnegative"},"loop":{"type":"boolean"}}}}},
+        {"properties":{"method":{"const":"step_simulation"},"params":{"additionalProperties":false,"properties":{"steps":{"type":"integer","minimum":1,"maximum":600}}}}},
+        {"properties":{"method":{"const":"pause_simulation"},"params":{"additionalProperties":false,"required":["paused"],"properties":{"paused":{"type":"boolean"}}}}},
+        {"properties":{"method":{"const":"raycast"},"params":{"$ref":"#/$defs/ray"}}},
+        {"properties":{"method":{"enum":["capture_frame","capture_depth","capture_normal","capture_object_id"]},"params":{"$ref":"#/$defs/capture"}}}
+      ]
+    },
+    "success": {
+      "type":"object","required":["id","method","ok","result"],"additionalProperties":false,
+      "properties":{"id":{"$ref":"#/$defs/uint"},"method":{"type":"string"},"ok":{"const":true},"result":{}},
+      "oneOf":[
+        {"properties":{"method":{"enum":["create_scene","load_scene","inspect_scene"]},"result":{"$ref":"#/$defs/scene"}}},
+        {"properties":{"method":{"const":"save_scene"},"result":{"$ref":"#/$defs/scenePath"}}},
+        {"properties":{"method":{"enum":["create_entity","add_component","update_component","set_transform","instantiate_prefab","set_material","create_light","play_animation"]},"result":{"$ref":"#/$defs/entity"}}},
+        {"properties":{"method":{"const":"destroy_entity"},"result":{"$ref":"#/$defs/entityId"}}},
+        {"properties":{"method":{"const":"list_entities"},"result":{"$ref":"#/$defs/entities"}}},
+        {"properties":{"method":{"const":"load_asset"},"result":{"$ref":"#/$defs/prefab"}}},
+        {"properties":{"method":{"const":"set_camera"},"result":{"$ref":"#/$defs/lens"}}},
+        {"properties":{"method":{"enum":["step_simulation","pause_simulation"]},"result":{"$ref":"#/$defs/clock"}}},
+        {"properties":{"method":{"const":"raycast"},"result":{"$ref":"#/$defs/hit"}}},
+        {"properties":{"method":{"const":"inspect_physics"},"result":{"$ref":"#/$defs/physics"}}},
+        {"properties":{"method":{"const":"capture_frame"},"result":{"$ref":"#/$defs/image","properties":{"pass":{"const":"frame"}}}}},
+        {"properties":{"method":{"const":"capture_depth"},"result":{"$ref":"#/$defs/image","properties":{"pass":{"const":"depth"}}}}},
+        {"properties":{"method":{"const":"capture_normal"},"result":{"$ref":"#/$defs/image","properties":{"pass":{"const":"normal"}}}}},
+        {"properties":{"method":{"const":"capture_object_id"},"result":{"$ref":"#/$defs/image","properties":{"pass":{"const":"object_id"}}}}},
+        {"properties":{"method":{"const":"query_performance"},"result":{"$ref":"#/$defs/performance"}}},
+        {"properties":{"method":{"const":"validate_scene"},"result":{"$ref":"#/$defs/validation"}}},
+        {"properties":{"method":{"const":"list_capabilities"},"result":{"$ref":"#/$defs/capabilities"}}}
+      ]
+    },
+    "error": {
+      "type":"object","required":["id","ok","error"],"additionalProperties":false,
+      "properties":{
+        "id":{"oneOf":[{"$ref":"#/$defs/uint"},{"type":"null"}]},"ok":{"const":false},
+        "error":{"type":"object","required":["code","message"],"additionalProperties":false,"properties":{
+          "code":{"enum":["invalid_json","invalid_params","unknown_method","no_scene","not_found","conflict","limit","path_denied","io_error","asset_error","invalid_scene","simulation_error","capture_error","engine_error"]},
+          "message":{"type":"string"}
+        }}
+      }
+    }
+  }
+}

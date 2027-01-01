@@ -25,6 +25,16 @@ class TransientImages {
             return *slots.at(plan.lifetime(id).slot);
         return *optics[index(id)];
     }
+    // Last frame's GPU uses have completed. Keep only graph-reachable images;
+    // active descriptors will be rewritten by prepareOptics before submission.
+    void retire(const RenderGraph &graph) {
+        for (auto pass : opticalPasses) {
+            const auto id = opticalOutput(pass);
+            if (!graph.uses(id)) optics[index(id)].reset();
+        }
+        for (auto id : {History, TemporalHistory})
+            if (!graph.uses(id)) optics[index(id)].reset();
+    }
     // Tone has already transitioned last frame's output to sampled layout.
     // Exchange views before recording descriptors, after the submission fence.
     void prepareOptical(VkPhysicalDevice adapter, VkDevice device, VkCommandBuffer cmd,

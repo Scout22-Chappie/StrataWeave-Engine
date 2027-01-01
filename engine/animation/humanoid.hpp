@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/animation/clip.hpp"
 #include <array>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -43,6 +44,8 @@ void blend(LocalPose &, const LocalPose &, float weight);
 // Shared immutable clips. Per-player scratch holds the largest source hierarchy.
 class MotionBank {
   public:
+    explicit MotionBank(Library target, std::vector<Library> overrides = {});
+    // Directory import is supplied by StrataWeave::GLTF only.
     MotionBank(const std::filesystem::path &directory, const Library &target);
     float duration(Action) const;
     std::size_t workspace() const;
@@ -50,6 +53,14 @@ class MotionBank {
 
   private:
     struct Data;
+    struct Builder {
+        explicit Builder(const Library &target);
+        void add(Library, std::string_view stem, int priority);
+        std::shared_ptr<const Data> finish();
+        std::shared_ptr<Data> data;
+        std::array<glm::vec3, jointCapacity> positions;
+        std::array<int, unsigned(Action::seated) + 1> priority{};
+    };
     std::shared_ptr<const Data> data_;
 };
 enum class State { ground, crouch, jump, fall, slide, mantle, vault, swim, dive, standing };

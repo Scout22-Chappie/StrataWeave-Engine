@@ -48,7 +48,7 @@ struct Power {
     double torque, regen;
     float brake;
 };
-Power transmission(Vehicle &v, float dt, double speed, bool braking) {
+Power transmission(Dynamics &v, float dt, double speed, bool braking) {
     auto &s = v.spec;
     auto &out = v.trial;
     const auto &d = s.drive;
@@ -196,14 +196,14 @@ double contact(Motion &motion, Patch &p, const WheelSpec &w, double dt) {
     return dn * dn + dx * dx + dy * dy;
 }
 } // namespace
-void Vehicle::updateReach() {
+void Dynamics::updateReach() {
     reach = glm::length(spec.half + glm::abs(spec.com));
     for (unsigned i = 0; i < spec.count; ++i) {
         const auto &w = spec.wheels[i];
         reach = std::max(reach, glm::length(w.mount - spec.com) + w.travel + w.radius);
     }
 }
-std::optional<rigid::World::TrialMotion> solve(Vehicle &v, const rigid::State &body,
+std::optional<rigid::World::TrialMotion> solve(Dynamics &v, const rigid::State &body,
                                                const rigid::StaticView &view, V gravity,
                                                RoadWeather weather, Wrench extra, double fixedDelta,
                                                const WaterQuery *water, std::uint64_t tick) {

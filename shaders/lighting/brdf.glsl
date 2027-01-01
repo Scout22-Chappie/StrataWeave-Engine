@@ -1,4 +1,6 @@
+#ifndef SW_PBR
 #include "lighting/atmosphere.glsl"
+#endif
 const float pi = 3.14159265;
 
 struct Surface {
@@ -44,6 +46,7 @@ float filteredRoughness(float rough, float variance) {
     return sqrt(sqrt(min(1., alpha * alpha + variance)));
 }
 
+#ifndef SW_PBR
 // x = perceptual width of the top lobe, y = exposed varnish fraction.
 // Use the same interface on the incident and outgoing paths. The base
 // lobe includes the tinted metallic flakes, the top lobe is achromatic.
@@ -97,6 +100,7 @@ vec3 automotiveSky(vec3 N, vec3 V, vec3 up, vec3 haze, vec3 sun, float rough) {
     return mix(ground,radiance,sky);
 }
 
+#endif
 // Analytic studio illumination for evaluating the HDR and roughness response.
 struct Lighting {
     vec3 diffuse;
@@ -117,6 +121,7 @@ Lighting environment(Surface s, vec3 N, vec3 V) {
     return Lighting(ambient * s.albedo * (1. - s.metal) * (1. - F), reflected * F);
 }
 
+#ifndef SW_PBR
 // Diffuse sky and ground irradiance, with the horizon broadened by roughness.
 // The local vertical and horizon radiance come from the same frame as the sky.
 Lighting outdoorEnvironment(Surface s, vec3 N, vec3 V, vec3 up, vec3 haze) {
@@ -232,3 +237,4 @@ vec3 characterScatter(Surface s,vec3 N,vec3 V,vec3 L,vec3 T,int tag,float param)
     }
     return radiance;
 }
+#endif

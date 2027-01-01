@@ -8,8 +8,8 @@
 #include <stdexcept>
 
 namespace omg::scene_detail {
-enum class Variant { Standard, Cutout, CutoutReverse, CutoutShadow, StrandFringe, Interior, InteriorTransition,
-                     Glass, GlassReverse, Weather, Overlay, DepthPost, PlanetTone, Occlusion, Exposure, Bloom, Transport };
+enum class Variant { Standard, Pbr, PbrBlend, Cutout, CutoutShadow, StrandFringe, Interior, InteriorTransition,
+                     Glass, Weather, Overlay, DepthPost, PlanetTone, Occlusion, Exposure, Bloom, Transport };
 inline Variant opticalVariant(PassId pass) {
     return stageTwo(pass) ? Variant::Transport
          : pass == PassId::Occlusion ? Variant::Occlusion
@@ -20,7 +20,7 @@ inline VkPipeline makePipeline(VkDevice device, const std::filesystem::path &sha
                                bool reverse = false, bool transition = false,
                                Variant variant = Variant::Standard, bool skinned = false) {
     const bool overlay = variant == Variant::Overlay;
-    const bool glass = variant == Variant::Glass || variant == Variant::GlassReverse || variant == Variant::Weather;
+    const bool glass = variant == Variant::Glass || variant == Variant::Weather || variant == Variant::PbrBlend;
     const bool fringe = variant == Variant::StrandFringe;
     const bool tone = pass == PassId::Tone;
     const bool triangle = pass == PassId::Triangle || tone;
@@ -39,7 +39,9 @@ inline VkPipeline makePipeline(VkDevice device, const std::filesystem::path &sha
     std::optional<Shader> fragment;
     if (cutoutShadow)
         fragment.emplace(device, shaderRoot, "shadow_cutout.frag.spv");
-    else if (fringe || variant == Variant::Cutout || variant == Variant::CutoutReverse)
+    else if (variant == Variant::Pbr || variant == Variant::PbrBlend)
+        fragment.emplace(device, shaderRoot, transition ? "pbr_mask.frag.spv" : "pbr.frag.spv");
+    else if (fringe || variant == Variant::Cutout)
         fragment.emplace(device, shaderRoot, "mesh_cutout.frag.spv");
     else if (overlay)
         fragment.emplace(device, shaderRoot, "overlay.frag.spv");
@@ -156,8 +158,10 @@ inline VkPipeline makePipeline(VkDevice device, const std::filesystem::path &sha
     // The first alpha retains material tags, the second marks hair coverage.
     // Encoded surface parameters belong to the frontmost fragment, even on glass.
     VkPipelineColorBlendAttachmentState surface{};
-    surface.colorWriteMask = variant == Variant::Weather ? 0 : blendAttachment.colorWriteMask;
-    const std::array blendStates{blendAttachment, blendAttachment, surface};
+    surface.colorWriteMask = variant == Variant::Weather || variant == Variant::PbrBlend ? 0 : blendAttachment.colorWriteMask;
+    std::array blendStates{blendAttachment, blendAttachment, surface};
+    // Source-over does not replace the opaque receiver used for AO and reprojection.
+    if (variant == Variant::PbrBlend) blendStates[1].colorWriteMask = 0;
     const std::array colorFormats{color, color, opticalFormat};
     blend.attachmentCount = shadow ? 0u : pass == PassId::Opaque ? 3u : 1u;
     blend.pAttachments = blendStates.data();
@@ -190,127 +194,35 @@ inline VkPipeline makePipeline(VkDevice device, const std::filesystem::path &sha
 #include <iostream>
 namespace omg::scene_detail {
 struct Pipelines {
-    struct SkinKey {
+    struct Key {
         PassId pass;
-        bool reverse, transition;
-        Variant variant;
-        auto operator<=>(const SkinKey &) const = default;
+        bool reverse{}, transition{};
+        Variant variant{};
+        bool skinned{};
+        auto operator<=>(const Key &) const = default;
     };
-    std::map<SkinKey, VkPipeline> skin;
+    std::map<Key, VkPipeline> cache;
     VkDevice device;
     std::filesystem::path shaderRoot;
-    VkPipeline triangle{}, opaque{}, reversed{}, shadow{}, tone{};
-    VkPipeline transition{}, transitionReverse{}, transitionShadow{};
-    VkPipeline cutout{}, cutoutReverse{}, cutoutShadow{}, strandFringe{};
-    VkPipeline interior{}, interiorTransition{}, glazing{}, glazingReverse{}, weather{}, overlay{}, walkTone{}, planetTone{};
-    VkPipeline occlusion{}, exposure{}, bloom{}, transport{};
     Pipelines(VkDevice dev, const std::filesystem::path &directory) : device(dev), shaderRoot(directory) {}
     Pipelines(const Pipelines &) = delete;
     ~Pipelines() {
-        for (const auto &[_, pipeline] : skin)
+        for (const auto &[_, pipeline] : cache)
             vkDestroyPipeline(device, pipeline, nullptr);
-        for (auto p : {triangle, opaque, reversed, shadow, tone, transition, transitionReverse, transitionShadow,
-                       cutout, cutoutReverse, cutoutShadow, strandFringe, interior, interiorTransition,
-                       glazing, glazingReverse, weather, overlay, walkTone, planetTone, occlusion, exposure, bloom, transport})
-            vkDestroyPipeline(device, p, nullptr);
     }
-    VkPipeline skinPipeline(VkPipelineLayout layout, VkFormat format, SkinKey key) {
-        auto [it, fresh] = skin.try_emplace(key);
-        if (fresh)
-            it->second = makePipeline(device, shaderRoot, layout, key.pass == PassId::Opaque ? hdrFormat : format,
-                                      key.pass, key.reverse, key.transition, key.variant, true);
-        return it->second;
-    }
-    VkPipeline &optionalPipeline(Variant variant) {
-        switch (variant) {
-        case Variant::StrandFringe: return strandFringe;
-        case Variant::Cutout: return cutout;
-        case Variant::CutoutReverse: return cutoutReverse;
-        case Variant::CutoutShadow: return cutoutShadow;
-        case Variant::Overlay: return overlay;
-        case Variant::DepthPost: return walkTone;
-        case Variant::PlanetTone: return planetTone;
-        case Variant::Occlusion: return occlusion;
-        case Variant::Exposure: return exposure;
-        case Variant::Bloom: return bloom;
-        case Variant::Transport: return transport;
-        case Variant::Weather: return weather;
-        case Variant::Glass: return glazing;
-        case Variant::GlassReverse: return glazingReverse;
-        case Variant::Interior: return interior;
-        case Variant::InteriorTransition: return interiorTransition;
-        case Variant::Standard: break;
-        }
-        throw std::logic_error("standard pipelines are created on rebuild");
-    }
-    // Only build the extra pipelines when a frame actually requires them.
-    void ensure(VkPipelineLayout layout, VkFormat format, Variant variant) {
-        auto &slot = optionalPipeline(variant);
+    VkPipeline get(VkPipelineLayout layout, VkFormat display, Key key) {
+        // The uniform selects the level of a reduction/upsample chain.
+        if (stageTwo(key.pass)) key.pass = PassId::HiZ0;
+        else if (key.variant == Variant::Bloom) key.pass = PassId::Down0;
+        auto &slot = cache[key];
         if (!slot) {
-            if (variant == Variant::Occlusion || variant == Variant::Exposure || variant == Variant::Bloom ||
-                variant == Variant::Transport) {
-                slot = makePipeline(device, shaderRoot, layout, opticalFormat, PassId::Tone, false, false, variant);
-                return;
-            }
-            bool display = variant == Variant::Overlay || variant == Variant::DepthPost || variant == Variant::PlanetTone;
-            auto pass = display ? PassId::Tone : variant == Variant::CutoutShadow ? PassId::Shadow : PassId::Opaque;
-            slot = makePipeline(device, shaderRoot, layout, display ? format : hdrFormat, pass,
-                                variant == Variant::CutoutReverse || variant == Variant::GlassReverse,
-                                false, variant);
+            const auto format = key.pass == PassId::Opaque ? hdrFormat : optical(key.pass) ? opticalFormat : display;
+            // Full-screen post effects use the same vertex layout as Tone.
+            const auto pass = optical(key.pass) ? PassId::Tone : key.pass;
+            slot = makePipeline(device, shaderRoot, layout, format, pass, key.reverse,
+                                key.transition, key.variant, key.skinned);
         }
-    }
-    void rebuild(VkPipelineLayout layout, VkFormat format) {
-        Pipelines next(device, shaderRoot);
-        next.triangle = makePipeline(device, shaderRoot, layout, format, PassId::Triangle);
-        next.shadow = makePipeline(device, shaderRoot, layout, format, PassId::Shadow);
-        next.opaque = makePipeline(device, shaderRoot, layout, hdrFormat, PassId::Opaque);
-        next.reversed = makePipeline(device, shaderRoot, layout, hdrFormat, PassId::Opaque, true);
-        next.tone = makePipeline(device, shaderRoot, layout, format, PassId::Tone);
-        next.transition = makePipeline(device, shaderRoot, layout, hdrFormat, PassId::Opaque, false, true);
-        next.transitionReverse = makePipeline(device, shaderRoot, layout, hdrFormat, PassId::Opaque, true, true);
-        next.transitionShadow = makePipeline(device, shaderRoot, layout, format, PassId::Shadow, false, true);
-        for (auto variant : {Variant::Cutout, Variant::CutoutReverse, Variant::CutoutShadow, Variant::StrandFringe}) {
-            if (optionalPipeline(variant)) next.ensure(layout, format, variant);
-        }
-        if (interior) next.ensure(layout, format, Variant::Interior);
-        if (interiorTransition) next.ensure(layout, format, Variant::InteriorTransition);
-        if (weather) next.ensure(layout, format, Variant::Weather);
-        if (glazing) next.ensure(layout, format, Variant::Glass);
-        if (glazingReverse) next.ensure(layout, format, Variant::GlassReverse);
-        if (overlay) next.ensure(layout, format, Variant::Overlay);
-        if (planetTone) next.ensure(layout, format, Variant::PlanetTone);
-        if (walkTone) next.ensure(layout, format, Variant::DepthPost);
-        if (occlusion) next.ensure(layout, format, Variant::Occlusion);
-        if (exposure) next.ensure(layout, format, Variant::Exposure);
-        if (bloom) next.ensure(layout, format, Variant::Bloom);
-        if (transport) next.ensure(layout, format, Variant::Transport);
-        for (const auto &[key, _] : skin)
-            next.skinPipeline(layout, format, key);
-        std::swap(skin, next.skin);
-        std::swap(strandFringe, next.strandFringe);
-        std::swap(cutout, next.cutout);
-        std::swap(cutoutReverse, next.cutoutReverse);
-        std::swap(cutoutShadow, next.cutoutShadow);
-        std::swap(walkTone, next.walkTone);
-        std::swap(planetTone, next.planetTone);
-        std::swap(occlusion, next.occlusion);
-        std::swap(exposure, next.exposure);
-        std::swap(bloom, next.bloom);
-        std::swap(transport, next.transport);
-        std::swap(interior, next.interior);
-        std::swap(interiorTransition, next.interiorTransition);
-        std::swap(weather, next.weather);
-        std::swap(glazing, next.glazing);
-        std::swap(glazingReverse, next.glazingReverse);
-        std::swap(overlay, next.overlay);
-        std::swap(transition, next.transition);
-        std::swap(transitionReverse, next.transitionReverse);
-        std::swap(transitionShadow, next.transitionShadow);
-        std::swap(triangle, next.triangle);
-        std::swap(shadow, next.shadow);
-        std::swap(opaque, next.opaque);
-        std::swap(reversed, next.reversed);
-        std::swap(tone, next.tone);
+        return slot;
     }
 #ifdef OMG_SHADER_RELOAD
     std::filesystem::file_time_type modified{};
@@ -324,7 +236,10 @@ struct Pipelines {
         if (initial)
             return;
         try {
-            rebuild(layout, format);
+            // A bad replacement must not retire any working pipeline.
+            Pipelines next(device, shaderRoot);
+            for (const auto &[key, _] : cache) next.get(layout, format, key);
+            cache.swap(next.cache);
             std::clog << "[Vulkan] reloaded scene pipelines\n";
         } catch (const std::exception &e) {
             std::cerr << "[Vulkan] retained previous pipelines: " << e.what() << '\n';

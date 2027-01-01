@@ -165,8 +165,9 @@ Status World::Impl::integrate(const StepView &view, Result &result) try {
                     return Status::waitingForCoverage;
                 StaticSweep test{search,      start,  glm::transpose(frame.axes), p, i, fixed, axes[i],
                                  velocity[i], spin[i]};
-                view.chunks->visit(glm::min(start, end) - D(extent), glm::max(start, end) + D(extent), &test,
-                                   StaticSweep::triangle);
+                (view.chunks->view.*view.chunks->visit)(glm::min(start, end) - D(extent),
+                                                         glm::max(start, end) + D(extent), &test,
+                                                         StaticSweep::triangle);
             }
         }
         if (!search.earliest) {
@@ -224,7 +225,7 @@ Status World::Impl::integrate(const StepView &view, Result &result) try {
             if (solver.solve(block) == Solver::Change::unchanged)
                 break;
         if (approach)
-            recordImpact(block, row, e.idB, *approach);
+            recordImpact(block, row, e.idB, *approach, true);
     }
     return Status::advanced;
 } catch (const SweepExhausted &) {

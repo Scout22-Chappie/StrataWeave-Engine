@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <tuple>
+#include <type_traits>
 
 namespace omg {
 struct EntityTag;
@@ -15,7 +16,7 @@ template <class... Components> class Registry {
     using Row = std::tuple<std::optional<Components>...>;
     ResourceStore<Row, EntityTag> rows_;
 
-    unsigned iterations_{};
+    mutable unsigned iterations_{};
     void requireStructuralAccess() const {
         if (iterations_ != 0)
             throw std::logic_error("structural mutation inside registry query");
@@ -64,13 +65,30 @@ public:
         return true;
     }
 
+    template <class... Required> bool has(Entity entity) const {
+        const auto *row = rows_.get(entity);
+        return row && (std::get<std::optional<Required>>(*row).has_value() && ...);
+    }
+
     template <class... Required, class F> void each(F &&system) {
+        query<Required...>(*this, std::forward<F>(system));
+    }
+
+    template <class... Required, class F> void each(F &&system) const {
+        query<Required...>(*this, std::forward<F>(system));
+    }
+
+private:
+    template <class... Required, class Self, class F> static void query(Self &self, F &&system) {
         struct Iteration {
             unsigned &count;
             explicit Iteration(unsigned &depth) : count(depth) { ++count; }
             ~Iteration() { --count; }
-        } scope(iterations_);
-        rows_.each([&](Entity entity, Row &row) {
+        } scope(self.iterations_);
+        // ResourceStore exposes a mutable traversal only. A const query never
+        // passes a mutable component reference across the registry boundary.
+        using QueryRow = std::conditional_t<std::is_const_v<Self>, const Row, Row>;
+        const_cast<Registry &>(self).rows_.each([&](Entity entity, QueryRow &row) {
             if ((std::get<std::optional<Required>>(row).has_value() && ...)) {
                 std::invoke(system, entity, *std::get<std::optional<Required>>(row)...);
             }
