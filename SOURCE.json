@@ -1,0 +1,9 @@
+{
+  "project": "StrataWeave-Engine",
+  "origin": "Scout22-Chappie/my-game",
+  "base": "50584a5eb136a8bf933fa46845ced7f3b5d9ae55",
+  "candidate_manifest_sha256": "8953ebf8f27fc3183dfc6ceba6477cbb6e69b9cfbdfcd3daef2cebc21fb85d18",
+  "source_index_sha256": "a545251dc2ec6604dde92c2dd8a76fd4f293b5201ab4329af43ba0100450d891",
+  "history": "snapshot",
+  "source_files": 202
+}
